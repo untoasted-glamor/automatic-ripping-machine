@@ -7,6 +7,7 @@ import type {
 	TrackView
 } from '$lib/types/api.gen';
 import { activeSource, EPISODE_PREFIX, notConfigured, SOURCE_LABEL } from '$lib/utils/episode-sources';
+import { titleTracks } from '$lib/utils/track-keep';
 
 export type PanelState = 'noseries' | 'matching' | 'unavailable' | 'nomatch' | 'unsure' | 'applied';
 /** `guess`: placed by a source whose result was held; shown amber, never auto-started. */
@@ -99,6 +100,7 @@ function origin(t: TrackIdentityView, identity: IdentityView, unsure: boolean): 
 	return { kind: 'none', source: null };
 }
 
+/** One row per title: the disc menu holds no episode, so it gets none. */
 export function buildRows(
 	tracks: TrackView[],
 	identity: IdentityView,
@@ -108,7 +110,7 @@ export function buildRows(
 	const byTrack = new Map((identity.tracks ?? []).map((t) => [t.track_id, t]));
 	const active = activeSource(identity);
 	const matches = new Map((preview?.outcomes?.[0]?.matches ?? []).map((m) => [m.source_ref, m]));
-	return tracks.map((track) => {
+	return titleTracks(tracks).map((track) => {
 		const t = byTrack.get(track.id);
 		const o: Origin = t ? origin(t, identity, unsure) : { kind: 'none', source: null };
 		const proposal = t && active ? t.proposals?.[active] : undefined;

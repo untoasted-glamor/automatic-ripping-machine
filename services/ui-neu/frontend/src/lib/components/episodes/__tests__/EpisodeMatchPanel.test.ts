@@ -748,6 +748,18 @@ describe('EpisodeMatchPanel season selection', () => {
 		expect(matchIdentity).not.toHaveBeenCalled();
 	});
 
+	it('leaves the disc menu out of the rows and the counts', async () => {
+		const id = held({});
+		id.tracks = id.tracks!.map((t) => ({ ...t, proposals: { episodes_tmdb: { season: 7, episode: 1 } } }));
+		fetchIdentity.mockResolvedValue(id);
+		const menu = { id: 'trk_menu', kind: 'disc_menu', source_ref: 'menu', excluded: false } as TrackView;
+		renderComponent(EpisodeMatchPanel, {
+			props: { job: job({ episodes_unsure: true }), tracks: [...tracks, menu], matching: false }
+		});
+		expect(await screen.findByTestId('season-fit')).toHaveTextContent('Season 7, 6 of 6 titles');
+		expect(screen.getByRole('status')).toHaveTextContent('6 of 6 tracks placed');
+	});
+
 	it('Fix match without a held season opens the re-run form on the first other fit', async () => {
 		fetchIdentity.mockResolvedValue(held({ alternatives: [{ season: 3, coverage: 1, matches: 6 }] }));
 		renderComponent(EpisodeMatchPanel, { props: { job: job({ episodes_unsure: true }), tracks, matching: false } });

@@ -101,6 +101,12 @@ describe('buildRows', () => {
 		// Resolved sure since (a clean result won): the same rows read as auto.
 		expect(buildRows(tracks, identity({}, true), null)[0].origin.kind).toBe('auto');
 	});
+	it('the disc menu gets no row', () => {
+		const menu = { id: 'trk_menu', kind: 'disc_menu', source_ref: 'menu' } as TrackView;
+		const rows = buildRows([...tracks, menu], identity(), null);
+		expect(rows.map((r) => r.trackId)).not.toContain('trk_menu');
+		expect(placedCount(rows)).toBe(rows.length);
+	});
 	it('a hand-set row is "you"', () => {
 		const id = identity();
 		id.tracks![5].identity_provenance = { role: 'manual' };
