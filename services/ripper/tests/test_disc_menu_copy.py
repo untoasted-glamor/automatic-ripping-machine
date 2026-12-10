@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import IO
 
 import pytest
-from arm_common.disc_menus import MenuKind
+from arm_common.disc_menus import MenuKind, hdmv
 from arm_ripper.menus import copy as menu_copy
 from arm_ripper.menus import probe, tree
 
@@ -440,3 +440,122 @@ def test_copy_refuses_names_that_escape(tmp_path: Path) -> None:
 
     r = menu_copy.copy_menu(Evil(), tmp_path / "menu")
     assert r.missing == ["BDMV/../../escape"] and not (tmp_path / "escape").exists()
+
+
+# ------------------------------------------------------------------------------------------ menu backgrounds
+
+
+def _menu_ig(*, popup: bool = False) -> bytes:
+    return b.ig_clip(0x1400, [b.ics([b.ig_button(1, 10, 10, normal=1, selected=1, activated=1)], popup=popup),
+                              b.pds(0, {1: (200, 128, 128, 255)}), b.ods(1, [[1, 1]])])  # fmt: skip
+
+
+def _video(n: int) -> bytes:
+    return b.ts_packets(0x1011, b.pes(bytes(n), stream_id=0xE0))
+
+
+SMALL_CAP = 400  # keeps the menu clips and 00011 whole; every other clip is bigger
+BG_CAP = 10_000  # takes the backgrounds; leaves 00030 out
+
+
+def _bd_backgrounds(root: Path) -> Path:
+    """Menus over clips the clip cap leaves out.
+
+    00000 (IG not on the disc) and 00001 (always-on, in subpath clip 00046) both play 00008; 00001 also plays 00008
+    again, 00009 and the small 00011. 00002 is a pop-up (00047) over the feature 00014. 00003's IG (00048) is
+    missing, over 00020. 00004 carries its always-on IG in its own clip 00021. 00005 plays 00030, over the
+    background cap; 00006 plays 00031 (lost) and 00032 (not on the disc). 00007 replays 00009 under the missing IG.
+    00099.mpls is junk."""
+    always_on = [(0x1400, "eng", 0)]
+    files = {
+        "BDMV/index.bdmv": b.index_bdmv(("hdmv", 0), ("hdmv", 1), [("hdmv", 2)]),
+        "BDMV/MovieObject.bdmv": b.movie_objects([[b.play_pl(1)], [b.play_pl(1)], [b.play_pl(2)]]),
+        "BDMV/PLAYLIST/00000.mpls": b.mpls([("00008", 0, 45000)], ig=always_on, subpaths=[(3, ["00048"])]),
+        "BDMV/PLAYLIST/00001.mpls": b.mpls(
+            [("00008", 0, 45000), ("00008", 0, 45000), ("00009", 0, 45000), ("00011", 0, 45000)],
+            ig=always_on,
+            subpaths=[(3, ["00046"])],
+        ),  # fmt: skip
+        "BDMV/PLAYLIST/00002.mpls": b.mpls([("00014", 0, 90000)], ig=always_on, subpaths=[(3, ["00047"])]),
+        "BDMV/PLAYLIST/00003.mpls": b.mpls([("00020", 0, 45000)], ig=always_on, subpaths=[(3, ["00048"])]),
+        "BDMV/PLAYLIST/00004.mpls": b.mpls([("00021", 0, 45000)], ig=[(0x1400, "eng", None)]),
+        "BDMV/PLAYLIST/00005.mpls": b.mpls([("00030", 0, 45000)], ig=always_on, subpaths=[(3, ["00046"])]),
+        "BDMV/PLAYLIST/00006.mpls": b.mpls(
+            [("00031", 0, 45000), ("00032", 0, 45000)], ig=always_on, subpaths=[(3, ["00046"])]
+        ),  # fmt: skip
+        "BDMV/PLAYLIST/00007.mpls": b.mpls([("00009", 0, 45000)], ig=always_on, subpaths=[(3, ["00048"])]),
+        "BDMV/PLAYLIST/00099.mpls": b"junk",
+        "BDMV/CLIPINF/00021.clpi": b.clpi([(0x1011, 0x1B, ""), (0x1400, IG, "eng")]),
+        "BDMV/STREAM/00008.m2ts": _video(2000),
+        "BDMV/STREAM/00009.m2ts": _video(3000),
+        "BDMV/STREAM/00011.m2ts": _video(10),
+        "BDMV/STREAM/00014.m2ts": _video(5000),
+        "BDMV/STREAM/00020.m2ts": _video(1500),
+        "BDMV/STREAM/00021.m2ts": _menu_ig() + _video(2500),
+        "BDMV/STREAM/00030.m2ts": _video(20_000),
+        "BDMV/STREAM/00031.m2ts": _video(1000),
+        "BDMV/STREAM/00046.m2ts": _menu_ig(),
+        "BDMV/STREAM/00047.m2ts": _menu_ig(popup=True),
+    }
+    root = b.write_files(root, files)
+    sizes = {p.stem: p.stat().st_size for p in (root / "BDMV/STREAM").iterdir()}
+    small = {"00011", "00046", "00047"}
+    assert all((v <= SMALL_CAP) == (k in small) for k, v in sizes.items()), sizes
+    assert all((v <= BG_CAP) == (k != "00030") for k, v in sizes.items()), sizes
+    return root
+
+
+def test_copy_takes_backgrounds_of_menus_that_are_not_pop_ups(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    src = _bd_backgrounds(tmp_path / "bd")
+    dest = tmp_path / "menu"
+    caplog.set_level("INFO", logger="arm_ripper.menus.copy")
+    with tree.FolderTree(src) as t:
+        r = menu_copy.copy_menu(
+            t, dest, clip_cap=SMALL_CAP, background_cap=BG_CAP, lost=["BDMV/STREAM/00031.m2ts"], count=False
+        )  # fmt: skip
+    assert r.backgrounds == ["00008", "00009", "00020", "00021"]
+    assert r.missing == [] and r.complete  # a lost background leaves the menu over black, not failed
+    stream = dest / "BDMV/STREAM"
+    for clip in r.backgrounds:
+        assert (stream / f"{clip}.m2ts").read_bytes() == (src / f"BDMV/STREAM/{clip}.m2ts").read_bytes()
+    assert (stream / "00021.ig.m2ts").exists() and r.ig_filtered == ["00021"]
+    for left_out in ("00014", "00030", "00031", "00032"):
+        assert not (stream / f"{left_out}.m2ts").exists()
+    assert r.bytes == sum(p.stat().st_size for p in dest.rglob("*") if p.is_file() and p.suffix != ".json")
+    log = caplog.text
+    assert "background BDMV/STREAM/00030.m2ts left out" in log and f"over the {BG_CAP} cap" in log
+    assert "background BDMV/STREAM/00031.m2ts left out (lost)" in log
+    assert "BDMV/STREAM/00020.m2ts plays under a menu whose kind can't be read" in log
+    assert "00008.m2ts plays under a menu whose kind" not in log  # 00001 reads always-on, over 00000's unknown
+
+
+def test_background_clips_models(tmp_path: Path) -> None:
+    src = _bd_backgrounds(tmp_path / "bd")
+    got = menu_copy.background_clips(src)
+    assert got == {
+        "00008": "always_on", "00009": "always_on", "00011": "always_on", "00020": "unknown", "00021": "always_on",
+        "00030": "always_on", "00031": "always_on", "00032": "always_on",
+    }  # fmt: skip
+    assert menu_copy.background_clips(tmp_path / "nothing") == {}
+
+
+def test_copy_background_read_error_is_left_out(tmp_path: Path) -> None:
+    src = _bd_backgrounds(tmp_path / "bd")
+    with tree.FolderTree(src) as inner:
+        t = _Flaky(inner, {"BDMV/STREAM/00008.m2ts"})
+        r = menu_copy.copy_menu(t, tmp_path / "menu", clip_cap=SMALL_CAP, background_cap=BG_CAP, count=False)
+    assert "00008" not in r.backgrounds and r.missing == []
+    assert not (tmp_path / "menu/BDMV/STREAM/00008.m2ts").exists()
+
+
+def test_ig_clip_out_of_range_is_unknown() -> None:
+    item = hdmv.PlayItem("00001", 0, 1)
+    pl = hdmv.Playlist((item,), (), (hdmv.SubPath("ig_menu", ()),))
+    no_subpath = hdmv.StreamEntry(1, IG, 0x1400, "subpath", subpath=3)
+    no_subclip = hdmv.StreamEntry(1, IG, 0x1400, "subpath", subpath=0, subclip=0)
+    assert menu_copy._ig_clip(pl, no_subpath) is None and menu_copy._ig_clip(pl, no_subclip) is None
+    assert menu_copy._menu_model(pl, no_subpath, {}) == menu_copy.UNKNOWN
+
+
+def test_ig_popups_unreadable(tmp_path: Path) -> None:
+    assert menu_copy._ig_popups(tmp_path / "gone.m2ts", 0x1400) == []
