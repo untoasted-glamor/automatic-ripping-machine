@@ -3,11 +3,12 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from arm_common import DiscType, Job, JobStatus, with_log_context
+from arm_common import DiscType, Job, JobStatus, TrackStatus, with_log_context
 from arm_common.schemas import (
     JobView,
     RipperScanActivity,
@@ -23,6 +24,7 @@ from arm_ripper.disc_rip import DiscRip, RipRun
 from arm_ripper.drive_handle import DriveHandle
 from arm_ripper.eject import Ejector
 from arm_ripper.makemkv_prep import MakeMKVPrep
+from arm_ripper.menus.extract import MENU_DIRNAME
 from arm_ripper.ripper_config import ripper_config_or_none
 from arm_ripper.resolution_wait import IDENTIFY_WAIT, RESOLUTION_TIMEOUT_UNSET, REVIEW_WAIT, ResolutionWaiter, WaitSpec
 from arm_ripper.rip.dispatcher import DEFAULT_MIN_LENGTH_SECONDS
@@ -50,6 +52,16 @@ def _previously_ripped(response: httpx.Response) -> bool:
     except ValueError:
         return False
     return isinstance(detail, dict) and detail.get("reason") == "previously_ripped"
+
+
+def finished_paths(job_id: str, rip_start: RipStartResponse) -> set[Path]:
+    """What a rip resumed after a crash keeps in `/raw/<job_id>/`: the files of its DONE titles, and the disc menu's
+    folder when it has one and the menu isn't copied again (a finished menu isn't sent back for extraction)."""
+    kept = {Path(t.output_path) for t in rip_start.tracks if t.status == TrackStatus.DONE and t.output_path}
+    menu_dir = raw_dir.RAW_ROOT / job_id / MENU_DIRNAME
+    if rip_start.extract_menu is None and menu_dir.exists():
+        kept.add(menu_dir)
+    return kept
 
 
 class JobController:
@@ -569,9 +581,11 @@ class JobController:
     async def resume_inflight_job(self, job: JobView, device_path: str) -> None:
         """Phase 9 — drive a crash-recovered rip from the boot probe.
 
-        The backend's `/resume` endpoint resets tracks to QUEUED and
-        sets `resumed_from_crash=True`; we then run the same rip-loop
-        as a fresh disc would.
+        The backend's `/resume` endpoint puts the unfinished tracks back to
+        QUEUED (a DONE title stays done) and sets `resumed_from_crash=True`;
+        we then clear what the crashed rip left in `/raw/<job_id>/`, keeping
+        the finished titles' files (`finished_paths`), and run the same
+        rip-loop as a fresh disc would, which never rips a DONE title again.
 
         Claims the single-flight gate exactly like `recover_held_job`, so a
         crash-resumed rip is abandonable via `job.abandoned` and makes
@@ -585,6 +599,7 @@ class JobController:
                 await self._makemkv.prepare()
                 rip_start = await self._client.resume(job.id)
                 logger.info("rip-resume job_id=%s tracks=%d", job.id, len(rip_start.tracks))
+                await raw_dir.clear_raw_dir_keeping(job.id, finished_paths(job.id, rip_start))
                 await self._execute_rip(
                     job_id=job.id,
                     disc_type=job.disc_type,

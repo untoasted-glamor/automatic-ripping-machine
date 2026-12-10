@@ -949,6 +949,8 @@ def _start_track(track: Track, req: TrackUpdateRequest) -> None:
 
 
 def _finish_track(track: Track, req: TrackUpdateRequest) -> None:
+    # A success clears an earlier attempt's error (a crash reset requeues a failed title with its error on it).
+    track.last_error = None
     if req.output_path is not None:
         track.output_path = req.output_path
     if req.size_bytes is not None:
@@ -989,6 +991,46 @@ def _require_menu_skip(track: Track) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail=f"cannot move {enum_value_str(track.kind)} track {current.value} -> skipped",
         )
+
+
+def _keeps_its_file(track: Track, target: TrackStatus) -> bool:
+    """Whether a failure report is a later attempt on a title that already ripped: the track holds the file of an
+    earlier success (done, or put back in progress after it), so it stays done with that file."""
+    return (
+        target == TrackStatus.FAILED
+        and track.output_path is not None
+        and track.status in (TrackStatus.DONE, TrackStatus.IN_PROGRESS)
+    )
+
+
+async def _record_failed_attempt(session: AsyncSession, hub: WSHub, track: Track, req: TrackUpdateRequest) -> None:
+    """A success can't be undone: keep the track done with its file, and record the failed attempt's error on it
+    (`last_error`) and as a `track.attempt_failed` event."""
+    _fail_track(track, req)
+    track.status = TrackStatus.DONE
+    await session.commit()
+    await session.refresh(track)
+    logger.warning(
+        "track %s: a later attempt failed (%s); it stays done with %s",
+        track.id,
+        track.last_error,
+        track.output_path,
+        extra={"job_id": track.job_id},
+    )
+    await hub.emit(
+        topic="ripper.events",
+        event_type="track.attempt_failed",
+        payload={
+            "track_id": track.id,
+            "job_id": track.job_id,
+            "output_path": track.output_path,
+            "last_error": track.last_error,
+        },
+        job_id=track.job_id,
+        track_id=track.id,
+        session=session,
+    )
+    await session.commit()
 
 
 async def _emit_track_event(session: AsyncSession, hub: WSHub, track: Track, new_status: TrackStatus) -> None:
@@ -1032,6 +1074,9 @@ async def update_track(
     hub: WSHub = Depends(get_hub),
 ) -> TrackView:
     new_status = req.status
+    if _keeps_its_file(track, new_status):
+        await _record_failed_attempt(session, hub, track, req)
+        return TrackView.model_validate(track)
     rule = _TRACK_TRANSITIONS.get(new_status)
     if new_status == TrackStatus.SKIPPED:
         # Fork: the disc menu's skip, from either of two states.

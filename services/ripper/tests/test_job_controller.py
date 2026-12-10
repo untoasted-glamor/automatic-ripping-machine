@@ -6,6 +6,7 @@ import logging
 import os
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 import pytest
@@ -1570,6 +1571,121 @@ async def test_resume_with_an_excluded_track_never_reports_it(monkeypatch, tmp_p
     assert not list(tmp_path.rglob("B1_t06.mkv"))
 
 
+async def test_resume_after_a_crash_never_rips_a_done_title_again(monkeypatch, tmp_path, stub_eject):
+    """Item 6: a success can't be undone. `/resume` hands back a title that already ripped as DONE: the resumed rip
+    never PATCHes it, its file survives the clean-up of the crashed rip's leftovers, and the rest rip into a
+    `recovery-1` folder so no new file can overwrite it."""
+    from arm_common.enums import TrackKind, TrackStatus
+
+    import arm_ripper.scan.makemkv as scan_makemkv_module
+    from arm_ripper.scan.disc_probe import DiscProbe
+    from tests._makemkvcon_fake import SINTEL_ISO, install
+
+    async def _noop(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(makemkv_prep_module, "refresh_makemkv_key", _noop)
+    iso = tmp_path / "sintel.iso"
+    iso.write_bytes(b"")
+    install(monkeypatch, isos={str(iso): SINTEL_ISO})
+
+    async def _no_probe(_device: str, **_kwargs) -> DiscProbe:
+        return DiscProbe(crc64=None)
+
+    monkeypatch.setattr(scan_makemkv_module, "probe_disc", _no_probe)
+    scan = await scan_makemkv_module.scan_disc(str(iso))
+    job = tmp_path / "job_test"
+    job.mkdir()
+    first = job / "first_t00.mkv"
+    first.write_bytes(b"the first rip")
+    (job / "first_t01.mkv").write_bytes(b"cut short by the crash")
+    tracks = [
+        TrackView(
+            id=f"trk_{t.index}",
+            job_id="job_test",
+            kind=TrackKind.VIDEO_TITLE,
+            index=t.index,
+            source_ref=str(t.index),
+            status=TrackStatus.DONE if t.index == 0 else TrackStatus.QUEUED,
+            output_path=str(first) if t.index == 0 else None,
+            size_bytes=None,
+            duration_seconds=None,
+            expected_duration_seconds=t.duration_seconds,
+            attempts=1,
+            last_error=None,
+        )
+        for t in scan.titles
+        if (t.duration_seconds or 0) >= 120
+    ]
+
+    class ResumeClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.patches: list[tuple[str, dict[str, object]]] = []
+
+        async def resume(self, job_id: str) -> RipStartResponse:
+            self.resume_calls.append(job_id)
+            return RipStartResponse(
+                job_id=job_id, rip_preset_id="rpr_test", tracks=tracks, scan_titles=scan.titles, min_length_seconds=120
+            )
+
+        async def update_track(self, track_id: str, **fields: object) -> TrackView:  # type: ignore[override]
+            self.patches.append((track_id, fields))
+            return next(t for t in tracks if t.id == track_id)
+
+    client = ResumeClient()
+    client.community_keydb_enabled = False
+    client.makemkv_sdf_enabled = False
+    controller = JobController(client, "drv_test", default_min_length_seconds=120)
+
+    await asyncio.wait_for(controller.resume_inflight_job(_view(JobStatus.RIPPING), str(iso)), timeout=5.0)
+
+    patched = {track_id for track_id, _ in client.patches}
+    assert patched == {"trk_1", "trk_3", "trk_4", "trk_6"}
+    done = [f for _, f in client.patches if f.get("status") == TrackStatus.DONE]
+    assert len(done) == 4
+    assert {Path(str(f["output_path"])).parent for f in done} == {job / "recovery-1"}
+    assert first.read_bytes() == b"the first rip"
+    assert not (job / "first_t01.mkv").exists()
+    assert client.rip_complete_calls == ["job_test"]
+
+
+def test_finished_paths_keeps_done_files_and_an_unrequested_menu_folder(tmp_path):
+    """What a crash resume keeps: the DONE titles' files, and the menu folder when the menu isn't copied again."""
+    from arm_common.enums import TrackKind, TrackStatus
+    from arm_common.schemas import MenuExtract
+
+    def _track(index: int, status: TrackStatus, output_path: str | None) -> TrackView:
+        return TrackView(
+            id=f"trk_{index}",
+            job_id="job_x",
+            kind=TrackKind.VIDEO_TITLE,
+            index=index,
+            source_ref=str(index),
+            status=status,
+            output_path=output_path,
+            size_bytes=None,
+            duration_seconds=None,
+            expected_duration_seconds=None,
+            attempts=1,
+            last_error=None,
+        )
+
+    tracks = [
+        _track(0, TrackStatus.DONE, "/raw/job_x/t00.mkv"),
+        _track(1, TrackStatus.DONE, None),
+        _track(2, TrackStatus.QUEUED, None),
+    ]
+    start = RipStartResponse(job_id="job_x", rip_preset_id="rpr_test", tracks=tracks)
+    assert jc_module.finished_paths("job_x", start) == {Path("/raw/job_x/t00.mkv")}
+
+    (tmp_path / "job_x" / "menu").mkdir(parents=True)
+    assert jc_module.finished_paths("job_x", start) == {Path("/raw/job_x/t00.mkv"), tmp_path / "job_x" / "menu"}
+
+    again = start.model_copy(update={"extract_menu": MenuExtract(track_id="trk_menu")})
+    assert jc_module.finished_paths("job_x", again) == {Path("/raw/job_x/t00.mkv")}
+
+
 async def test_backup_full_selections_reaches_the_rip(monkeypatch, tmp_path, stub_eject):
     """`ARM_BACKUP_FULL_SELECTIONS` (main.py) is handed to every rip."""
     seen: list[object] = []
@@ -2168,3 +2284,24 @@ async def test_auto_rip_lookup_failure_proceeds_fail_open(caplog, stub_scan, stu
     assert "auto-rip config lookup failed (down); proceeding fail-open" in warnings
     assert client.rip_start_calls == ["job_test"]
     assert client.rip_complete_calls == ["job_test"]
+
+
+@pytest.mark.parametrize(
+    ("retry", "beside_kept", "existing", "expected"),
+    [
+        (True, False, [], "retry-1"),
+        (True, True, ["retry-1"], "retry-2"),
+        (False, True, [], "recovery-1"),
+        (False, True, ["recovery-1", "recovery-2"], "recovery-3"),
+        (False, False, ["recovery-1"], ""),
+    ],
+    ids=["retry", "retry-again", "crash-resume", "crash-resume-again", "plain"],
+)
+def test_rip_dir_of_picks_a_folder_of_its_own_for_a_retry_or_beside_kept_titles(
+    tmp_path, retry, beside_kept, existing, expected
+):
+    """Item 6: a retry, and a crash resume beside titles that already ripped, write into a fresh folder so no new
+    file can overwrite a kept one; anything else rips into the job's folder."""
+    for name in existing:
+        (tmp_path / name).mkdir()
+    assert disc_rip_module._rip_dir_of(tmp_path, retry=retry, beside_kept=beside_kept) == tmp_path / expected

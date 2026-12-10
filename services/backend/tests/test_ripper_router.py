@@ -2034,12 +2034,16 @@ def test_update_track_bad_to_in_progress_409() -> None:
 def test_update_track_done_emits_completed() -> None:
     db = FakeSession()
     hub = _Hub()
-    app = _track_app(db, _track("trk_1", status=TrackStatus.IN_PROGRESS), hub=hub)
+    track = _track("trk_1", status=TrackStatus.IN_PROGRESS)
+    # Requeued by a crash reset after a failed attempt: the success clears that attempt's error.
+    track.last_error = "earlier attempt failed"
+    app = _track_app(db, track, hub=hub)
     body = {"status": "done", "output_path": "/m/a.mkv", "size_bytes": 99, "sha256": "ab", "duration_seconds": 42}
     with TestClient(app) as client:
         r = client.patch("/api/ripper/tracks/trk_1", json=body, headers=_OWNER_HEADERS)
     assert r.status_code == 200
     assert r.json()["output_path"] == "/m/a.mkv"
+    assert r.json()["last_error"] is None
     assert any(e["event_type"] == "track.completed" for e in hub.events)
 
 
@@ -2092,6 +2096,68 @@ def test_update_track_bad_to_failed_409() -> None:
     app = _track_app(db, _track("trk_1", status=TrackStatus.QUEUED))
     with TestClient(app) as client:
         r = client.patch("/api/ripper/tracks/trk_1", json={"status": "failed"}, headers=_OWNER_HEADERS)
+    assert r.status_code == 409
+
+
+def test_update_track_failed_on_a_done_title_keeps_it_done_with_its_file() -> None:
+    """Item 6: a success can't be undone. A failure report for a title that already ripped is recorded on it
+    (`last_error` and a `track.attempt_failed` event), never as its status."""
+    db = FakeSession()
+    hub = _Hub()
+    app = _track_app(db, _track("trk_1", status=TrackStatus.DONE), hub=hub)
+    with TestClient(app) as client:
+        r = client.patch(
+            "/api/ripper/tracks/trk_1",
+            json={"status": "failed", "last_error": "second run failed"},
+            headers=_OWNER_HEADERS,
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "done"
+    assert body["output_path"] == "/raw/job_01JZXR7K3M5Q8N4VWA00000001/title_t01.mkv"
+    assert body["last_error"] == "second run failed"
+    assert [e["event_type"] for e in hub.events] == ["track.attempt_failed"]
+    assert hub.events[0]["payload"] == {
+        "track_id": "trk_1",
+        "job_id": "job_01JZXR7K3M5Q8N4VWA00000001",
+        "output_path": "/raw/job_01JZXR7K3M5Q8N4VWA00000001/title_t01.mkv",
+        "last_error": "second run failed",
+    }
+
+
+def test_update_track_failed_on_a_restarted_title_with_a_file_keeps_it_done() -> None:
+    """A title put back in progress after it ripped (a requeue from before the fix) still holds its first file: a
+    failed second run leaves it done with that file."""
+    db = FakeSession()
+    track = _track("trk_1", status=TrackStatus.IN_PROGRESS)
+    track.output_path = "/raw/job_01JZXR7K3M5Q8N4VWA00000001/title_t01.mkv"
+    app = _track_app(db, track)
+    with TestClient(app) as client:
+        r = client.patch("/api/ripper/tracks/trk_1", json={"status": "failed"}, headers=_OWNER_HEADERS)
+    assert r.status_code == 200
+    assert r.json()["status"] == "done"
+    assert r.json()["output_path"] == "/raw/job_01JZXR7K3M5Q8N4VWA00000001/title_t01.mkv"
+    assert r.json()["last_error"] is None
+
+
+def test_update_track_failed_on_a_done_title_without_a_file_409() -> None:
+    """A done track with no file has nothing to keep: the old rule (failed only from in progress) still holds."""
+    db = FakeSession()
+    track = _track("trk_1", status=TrackStatus.DONE)
+    track.output_path = None
+    app = _track_app(db, track)
+    with TestClient(app) as client:
+        r = client.patch("/api/ripper/tracks/trk_1", json={"status": "failed"}, headers=_OWNER_HEADERS)
+    assert r.status_code == 409
+    assert "cannot move done -> failed" in r.json()["detail"]
+
+
+def test_update_track_done_on_a_done_title_still_409() -> None:
+    """Only a failure report is absorbed; a second success report for a done title is still refused."""
+    db = FakeSession()
+    app = _track_app(db, _track("trk_1", status=TrackStatus.DONE))
+    with TestClient(app) as client:
+        r = client.patch("/api/ripper/tracks/trk_1", json={"status": "done"}, headers=_OWNER_HEADERS)
     assert r.status_code == 409
 
 

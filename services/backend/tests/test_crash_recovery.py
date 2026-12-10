@@ -76,7 +76,7 @@ async def test_reset_idempotent_on_already_queued_tracks() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reset_handles_done_and_failed_tracks() -> None:
+async def test_reset_requeues_failed_and_leaves_done_tracks() -> None:
     db = FakeSession()
     job = _make_job()
     db.rows["jobs"] = [job]
@@ -87,9 +87,10 @@ async def test_reset_handles_done_and_failed_tracks() -> None:
 
     touched = await reset_job_for_recovery(db, job)  # type: ignore[arg-type]
 
-    assert touched == 2
-    assert done.status == TrackStatus.QUEUED
-    assert done.attempts == 2
+    # A done title keeps its status (and its file): a success is never undone.
+    assert touched == 1
+    assert done.status == TrackStatus.DONE
+    assert done.attempts == 1
     assert failed.status == TrackStatus.QUEUED
     assert failed.attempts == 3
     assert queued.attempts == 0

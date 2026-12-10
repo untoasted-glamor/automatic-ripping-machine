@@ -172,8 +172,11 @@ async def test_inflight_but_disc_absent_skips(stub_no_disc: None) -> None:
 
 
 @pytest.mark.asyncio
-async def test_inflight_with_disc_wipes_and_resumes(stub_disc_ok: None, tmp_path: Path) -> None:
-    # Pre-create /raw/<job_id>/ with content; assert the wipe takes it out.
+async def test_inflight_with_disc_resumes_and_leaves_the_raw_dir_to_the_controller(
+    stub_disc_ok: None, tmp_path: Path
+) -> None:
+    # The probe leaves /raw/<job_id>/ alone: the controller clears it after /resume, keeping the files of
+    # the titles that already ripped (item 6).
     raw_dir = tmp_path / "job_resume"
     raw_dir.mkdir()
     (raw_dir / "leftover.mkv").write_text("garbage")
@@ -185,7 +188,7 @@ async def test_inflight_with_disc_wipes_and_resumes(stub_disc_ok: None, tmp_path
 
     await boot_probe(client, "drv_x", "/dev/sr0", controller)  # type: ignore[arg-type]
 
-    assert not raw_dir.exists()
+    assert (raw_dir / "leftover.mkv").exists()
     assert controller.resume_calls == [("job_resume", "/dev/sr0")]
 
 
@@ -337,14 +340,16 @@ def test_disc_present_false_and_warns_on_oserror(
     ]
 
 
-async def test_resume_in_flight_job_wipes_raw_dir_and_resumes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+async def test_resume_in_flight_job_hands_the_job_to_the_controller(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     raw = tmp_path / "job_resume"
     raw.mkdir()
     (raw / "t00.mkv").write_bytes(b"x")
     controller = FakeController()
     with caplog.at_level(logging.INFO, logger="arm_ripper.recovery"):
         await _resume_in_flight_job(controller, _make_view(), "/dev/sr0", "drv_x")  # type: ignore[arg-type]
-    assert not raw.exists()
+    assert (raw / "t00.mkv").exists()
     assert controller.resume_calls == [("job_resume", "/dev/sr0")]
     assert "boot probe: resuming in-flight job_id=job_resume on drive_id=drv_x" in [
         r.getMessage() for r in caplog.records

@@ -2,7 +2,9 @@
 
 If the ripper container is restarting after a crash AND the backend says
 there's still a RIPPING job assigned to this drive AND a disc is in the
-tray, wipe `/raw/<job_id>/` and re-rip via the resume endpoint.
+tray, re-rip via the resume endpoint: the controller clears what the crashed
+rip left in `/raw/<job_id>/` but the finished titles' files, and rips the
+rest.
 
 The disc-absent case (tray opened during crash) is logged and no-op'd —
 the orphaned RIPPING row stays visible in the UI with the
@@ -19,7 +21,6 @@ from arm_common.schemas import HeldJobView, JobView
 from arm_ripper.backend_client import BackendClient
 from arm_ripper.drive_poll import DriveState, read_drive_status
 from arm_ripper.job_controller import JobController
-from arm_ripper.raw_dir import wipe_raw_dir
 
 logger = logging.getLogger("arm_ripper.recovery")
 
@@ -35,9 +36,9 @@ async def boot_probe(
     Order:
     1. Query `/api/ripper/drives/{drive_id}/in-flight-job`.
     2. Probe `ioctl` for disc presence.
-    3. Wipe `/raw/<job_id>/`.
-    4. Hand off to `controller.resume_inflight_job`, which calls the
-       backend `resume` endpoint and drives the rip-loop.
+    3. Hand off to `controller.resume_inflight_job`, which calls the
+       backend `resume` endpoint, clears `/raw/<job_id>/` but the finished
+       titles' files, and drives the rip-loop.
 
     All exceptions are logged and swallowed so the ripper boot continues
     to the normal `poll_loop` even on a misbehaving probe.
@@ -84,12 +85,11 @@ def _disc_present(device_path: str, job_id: str) -> bool:
 
 
 async def _resume_in_flight_job(controller: JobController, job: JobView, device_path: str, drive_id: str) -> None:
-    """Wipe the crashed rip's `/raw/<job_id>/` and hand the job to the controller to re-rip; a failure is logged,
-    never raised, so boot continues.
+    """Hand the crashed job to the controller to resume (it clears the crashed rip's leftovers itself); a failure is
+    logged, never raised, so boot continues.
     """
     logger.info("boot probe: resuming in-flight job_id=%s on drive_id=%s", job.id, drive_id)
     try:
-        await wipe_raw_dir(job.id)
         await controller.resume_inflight_job(job, device_path)
     except Exception as exc:  # noqa: BLE001 — boot must continue
         logger.exception("boot probe: resume failed for job_id=%s: %s", job.id, exc)

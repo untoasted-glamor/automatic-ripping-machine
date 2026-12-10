@@ -73,6 +73,25 @@ def _resumable(disc_type: DiscType, device_path: str, tracks: list[TrackView]) -
     )
 
 
+def _fresh_dir(output_dir: Path, prefix: str) -> Path:
+    """The first `<prefix>-N` folder under `output_dir` that doesn't exist yet."""
+    attempt = 1
+    while (output_dir / f"{prefix}-{attempt}").exists():
+        attempt += 1
+    return output_dir / f"{prefix}-{attempt}"
+
+
+def _rip_dir_of(output_dir: Path, *, retry: bool, beside_kept: bool) -> Path:
+    """Where a rip writes its titles. A retry rips into a `retry-N` folder of its own, and so does a disc rip that
+    keeps finished titles from before a crash (`recovery-N`): a remux names its file by disc title, which can clash
+    with the first rip's `mkv all` names and overwrite a kept file. Anything else rips into the job's folder."""
+    if retry:
+        return _fresh_dir(output_dir, "retry")
+    if beside_kept:
+        return _fresh_dir(output_dir, "recovery")
+    return output_dir
+
+
 def _done_fields(result: RipResult) -> dict[str, object]:
     """The track patch for a finished title: DONE, plus each of its output path, size, checksum and duration that the
     rip reported."""
@@ -158,7 +177,8 @@ class DiscRip:
 
     Fork: `run` is the rip's own state (`RipRun`): a remux from the kept disc backup (`drive_released` from the
     start) never reads the drive; backup-then-remux gives the disc back once its backup is done; the disc menu row
-    (`_MenuRow`) is settled by the rip; a retry rips only the failed titles, into a folder of its own; and a disc
+    (`_MenuRow`) is settled by the rip; a title that already ripped is never ripped again, and a retry (or a rip
+    resumed after a crash beside finished titles) rips into a folder of its own; and a disc
     parked after its backup (stop 2) reports rip-parked in place of rip-complete."""
 
     def __init__(
@@ -206,32 +226,26 @@ class DiscRip:
         # Track ids whose title the lost drive left unfinished, and the files
         # of every title that finished (kept across a resume).
         self._unfinished: set[str] = set()
-        # A retry's DONE titles own their files from the first rip.
+        # DONE titles own their files from an earlier rip.
         self._kept: set[Path] = {
             Path(t.output_path) for t in self._tracks if t.status == TrackStatus.DONE and t.output_path
         }
-        if rip_start.retry or self._drive_free:
-            # Retry the failed titles only (POST /api/jobs/{id}/retry-failed):
-            # DONE tracks count as left out, so backup-then-remux rips just
-            # the rest, into a folder of its own (a remux names its file by
-            # disc title, which can clash with the first rip's `mkv all` names).
-            # So does any remux from the backup: one re-run after a ripper
-            # restart never redoes the titles it already finished.
-            self._tracks = [
-                t.model_copy(update={"excluded": True}) if t.status == TrackStatus.DONE else t for t in self._tracks
-            ]
+        # A title that ripped is never ripped again (a success can't be undone): DONE tracks count as left out, so
+        # backup-then-remux rips just the rest. That covers a retry of the failed titles (POST
+        # /api/jobs/{id}/retry-failed), a re-run of a remux from the backup after a ripper restart, and a rip
+        # resumed after a crash.
+        self._tracks = [
+            t.model_copy(update={"excluded": True}) if t.status == TrackStatus.DONE else t for t in self._tracks
+        ]
         # IN_PROGRESS is sent once per track across every pass.
         self._started: set[str] = set()
         self._min_length_seconds = (
             rip_start.min_length_seconds if rip_start.min_length_seconds is not None else default_min_length_seconds
         )
         self._rip_path = device_path
-        self._rip_dir = self._output_dir
-        if rip_start.retry:
-            attempt = 1
-            while (self._output_dir / f"retry-{attempt}").exists():
-                attempt += 1
-            self._rip_dir = self._output_dir / f"retry-{attempt}"
+        self._rip_dir = _rip_dir_of(
+            self._output_dir, retry=rip_start.retry, beside_kept=bool(self._kept) and not self._drive_free
+        )
         self._skip: set[str] = set()
         self._resumes = 0
         self._watcher: asyncio.Task[None] | None = None

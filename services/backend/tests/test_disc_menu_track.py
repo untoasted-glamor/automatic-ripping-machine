@@ -336,7 +336,12 @@ async def test_crash_recovery_leaves_a_skipped_menu_skipped() -> None:
     db.rows["tracks"].append(_menu(TrackStatus.SKIPPED))
     await reset_job_for_recovery(db, db.rows["jobs"][0])
     assert db.rows["tracks"][-1].status == TrackStatus.SKIPPED
-    assert {t.status for t in db.rows["tracks"][:-1]} == {TrackStatus.QUEUED}
+    # The titles: the done one keeps its status (item 6), the rest are queued again.
+    assert {t.index: t.status for t in db.rows["tracks"][:-1]} == {
+        0: TrackStatus.DONE,
+        1: TrackStatus.QUEUED,
+        2: TrackStatus.QUEUED,
+    }
 
 
 async def test_an_iso_rip_that_stops_counts_titles_only() -> None:

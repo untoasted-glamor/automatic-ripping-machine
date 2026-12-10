@@ -1,9 +1,11 @@
 """Phase 9 — crash recovery.
 
-`reset_job_for_recovery` resets a single RIPPING job's non-queued tracks
-back to `queued` (incrementing `attempts`) and stamps `resumed_from_crash`
-on the job. Idempotent: a track already at `queued` is left alone, so
-re-running the helper neither inflates `attempts` nor double-stamps.
+`reset_job_for_recovery` puts a single RIPPING job's unfinished tracks
+(in progress or failed) back to `queued` (incrementing `attempts`) and stamps
+`resumed_from_crash` on the job. A finished title (`done`) keeps its status and
+its file: the resumed rip never rips it again. Idempotent: a track already at
+`queued` is left alone, so re-running the helper neither inflates `attempts`
+nor double-stamps.
 
 `sweep_in_flight_jobs` finds every job with `status='ripping'` and feeds
 each through `reset_job_for_recovery`. Used both at backend startup
@@ -28,15 +30,19 @@ from arm_common.models import Track
 
 logger = logging.getLogger("arm_backend.crash_recovery")
 
+# Tracks a crash reset leaves alone: already queued, or settled for good.
+_SETTLED = frozenset({TrackStatus.QUEUED, TrackStatus.SKIPPED, TrackStatus.DONE})
+
 
 async def reset_job_for_recovery(db: AsyncSession, job: Job) -> int:
     """Reset one job for crash recovery. Caller commits.
 
     - Set `job.resumed_from_crash = True` (no-op if already true).
-    - For every track on the job whose status is not QUEUED, set status
+    - For every track on the job that is in progress or failed, set status
       to QUEUED and increment `attempts`. Tracks already QUEUED are left
       alone (idempotent re-runs do not inflate counters), and so is a
-      SKIPPED disc menu: it can't be ripped, whatever the rip does.
+      SKIPPED disc menu: it can't be ripped, whatever the rip does. A DONE
+      track keeps its status and its file: a success is never undone.
 
     Returns the number of tracks touched.
     """
@@ -44,7 +50,7 @@ async def reset_job_for_recovery(db: AsyncSession, job: Job) -> int:
     all_tracks = (await db.execute(select(Track).where(col(Track.job_id) == job.id))).scalars().all()
     touched = 0
     for track in all_tracks:
-        if track.status in (TrackStatus.QUEUED, TrackStatus.SKIPPED):
+        if track.status in _SETTLED:
             continue
         track.status = TrackStatus.QUEUED
         track.attempts = (track.attempts or 0) + 1
