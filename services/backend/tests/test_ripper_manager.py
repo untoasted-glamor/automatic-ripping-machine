@@ -77,7 +77,7 @@ def _container(drive_id: str, status: str = "running", name: str = "arm-ripper-x
     c.status = status
     c.name = name
     c.labels = {DOCKER_LABEL_KEY: drive_id}
-    c.image.id = "sha256:same"
+    c.attrs = {"Image": "sha256:same"}
     return c
 
 
@@ -422,7 +422,7 @@ def test_reconcile_raises_when_the_daemon_cannot_be_listed() -> None:
 
 
 def _with_image(c: MagicMock, image_id: str) -> MagicMock:
-    c.image.id = image_id
+    c.attrs = {"Image": image_id}
     return c
 
 
@@ -472,6 +472,19 @@ def test_reconcile_keeps_a_current_image() -> None:
     summary = m.reconcile([_drive("drv_a", serial="A")])
     assert summary.adopted == ["drv_a"] and summary.recreated == []
     client.containers.run.assert_not_called()
+
+
+def test_reconcile_recreates_a_stale_container_whose_old_image_has_no_record() -> None:
+    """The containerd image store drops the old image's record once the tag moves: the container's own image can't
+    be loaded, but its recorded id still says it's stale."""
+    m, client = _manager()
+    client.images.get.return_value.id = "sha256:new"
+    stale = _current(m, _with_image(_container("drv_a"), "sha256:old"), _drive("drv_a", serial="A"))
+    type(stale).image = property(lambda _self: (_ for _ in ()).throw(docker.errors.ImageNotFound("gone")))
+    client.containers.list.return_value = [stale]
+    client.containers.run.return_value = _container("drv_a", name="arm-ripper-a")
+    summary = m.reconcile([_drive("drv_a", serial="A")])
+    assert summary.recreated == ["drv_a"] and summary.adopted == []
 
 
 def test_reconcile_does_not_recreate_when_the_image_lookup_fails(caplog) -> None:

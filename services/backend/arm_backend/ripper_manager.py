@@ -164,10 +164,13 @@ class RipperManager:
 
     def _image_current(self, container: Any) -> bool:
         """Does the container run the image ARM_RIPPER_IMAGE resolves to now?
-        Unknowable (missing image, transport error) counts as current — a
-        reconcile must never tear a working ripper down on a guess."""
+
+        Compares the image id the container records (`attrs["Image"]`) with the tag's id, without loading the
+        container's own image: once the tag moves to a rebuilt image, the old one can have no record left (the
+        containerd image store drops it at once), and loading it would 404. Unknowable (the tag missing, a
+        transport error) counts as current — a reconcile must never tear a working ripper down on a guess."""
         try:
-            return bool(container.image.id == self._docker.images.get(self._settings.ARM_RIPPER_IMAGE).id)
+            return bool(container.attrs["Image"] == self._docker.images.get(self._settings.ARM_RIPPER_IMAGE).id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("cannot compare image for container %s: %s", getattr(container, "name", "?"), _err(exc))
             return True
