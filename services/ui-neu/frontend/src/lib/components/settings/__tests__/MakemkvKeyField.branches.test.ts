@@ -90,6 +90,27 @@ describe('MakemkvKeyField mode', () => {
 		expect(screen.getByRole('radio', { name: /purchased key/i })).toBeChecked();
 	});
 
+	it('selects the purchased key when a saved key arrives after mount', async () => {
+		const { rerender } = renderComponent(MakemkvKeyField, { props: { field, value: undefined } });
+		expect(screen.getByRole('radio', { name: /free beta key/i })).toBeChecked();
+		await rerender({ field, value: '<hidden>' });
+		expect(screen.getByRole('radio', { name: /purchased key/i })).toBeChecked();
+	});
+
+	it('keeps the purchased key selected when its key is typed away', async () => {
+		renderComponent(MakemkvKeyField, { props: { field, value: 'T-abc' } });
+		await fireEvent.input(screen.getByLabelText('Registration key'), { target: { value: '' } });
+		expect(screen.getByRole('radio', { name: /purchased key/i })).toBeChecked();
+		expect(screen.getByLabelText('Registration key')).toBeInTheDocument();
+	});
+
+	it('stays on the beta key once chosen, though a key arrives later', async () => {
+		const { rerender } = renderComponent(MakemkvKeyField, { props: { field, value: 'T-abc' } });
+		await fireEvent.click(screen.getByRole('radio', { name: /free beta key/i }));
+		await rerender({ field, value: '<hidden>' });
+		expect(screen.getByRole('radio', { name: /free beta key/i })).toBeChecked();
+	});
+
 	it('clears a set key and reports onclear when the beta key is chosen', async () => {
 		const onclear = vi.fn();
 		renderComponent(MakemkvKeyField, { props: { field, value: 'T-abc', onclear } });

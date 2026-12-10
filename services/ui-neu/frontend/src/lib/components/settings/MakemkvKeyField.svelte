@@ -19,12 +19,18 @@
 		onclear
 	}: { field: ConfigFieldMeta; value: unknown; onclear?: () => void } = $props();
 
-	let mode = $state<'beta' | 'own'>('beta');
+	// The operator's pick, once made. The form fills `value` after this field
+	// mounts, so until then a saved key arriving selects the purchased key, and
+	// typing that key away later doesn't hide its input.
+	let chosen = $state<'beta' | 'own' | null>(null);
+	$effect.pre(() => {
+		if (chosen === null && value) chosen = 'own';
+	});
+	const mode = $derived(chosen ?? 'beta');
 	let cfg = $state<ConfigView | null>(null);
 	let drives = $state<DriveView[]>([]);
 
 	onMount(() => {
-		mode = value ? 'own' : 'beta';
 		const poll = usePoll(async () => {
 			const [c, d] = await Promise.all([fetchConfigView(), fetchDrives()]);
 			cfg = c;
@@ -34,8 +40,8 @@
 	});
 
 	function choose(v: string) {
-		mode = v as 'beta' | 'own';
-		if (mode === 'beta' && value) {
+		chosen = v as 'beta' | 'own';
+		if (chosen === 'beta' && value) {
 			value = null;
 			onclear?.();
 		}

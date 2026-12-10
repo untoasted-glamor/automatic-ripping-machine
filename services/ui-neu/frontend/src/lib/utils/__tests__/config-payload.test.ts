@@ -73,6 +73,12 @@ describe('mergeSavedPayload', () => {
 		expect(out.values).toEqual({ api_key: HIDDEN_SECRET });
 	});
 
+	it('keeps a cleared secret as null, not the mask', () => {
+		const out = mergeSavedPayload({ api_key: null }, [SECRET], { api_key: HIDDEN_SECRET }, { api_key: null });
+		expect(out.overrides).toEqual({ api_key: null });
+		expect(out.values).toEqual({ api_key: null });
+	});
+
 	it('keeps a saved plain field as an override and leaves its value as it was', () => {
 		const out = mergeSavedPayload({ name: 'new' }, [PLAIN], {}, { name: 'typed' });
 		expect(out.overrides).toEqual({ name: 'new' });

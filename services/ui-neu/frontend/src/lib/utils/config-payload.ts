@@ -30,8 +30,9 @@ export function buildConfigPayload(
 
 /** The form's overrides and values once `payload` is saved. A saved
  * secret becomes the mask in both, as an untouched one is on load, so
- * the raw secret is kept neither as a baseline nor on screen. Any other
- * key is kept as an override with its saved value. */
+ * the raw secret is kept neither as a baseline nor on screen. A cleared
+ * secret (saved as null) and any other key are kept as an override with
+ * their saved value. */
 export function mergeSavedPayload(
 	payload: Record<string, unknown>,
 	fields: readonly ConfigFieldMeta[],
@@ -42,7 +43,7 @@ export function mergeSavedPayload(
 	const mergedValues = { ...values };
 	for (const key of Object.keys(payload)) {
 		const field = fields.find((f) => f.key === key);
-		if (field?.tier === 'secret') {
+		if (field?.tier === 'secret' && payload[key] != null) {
 			mergedOverrides[key] = HIDDEN_SECRET;
 			mergedValues[key] = HIDDEN_SECRET;
 		} else {
