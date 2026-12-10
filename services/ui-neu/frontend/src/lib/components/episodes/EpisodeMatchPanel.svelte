@@ -21,6 +21,7 @@
 		pickedEpisodeName,
 		usedEpisodeNumbers,
 		ROLE_OPTIONS,
+		withNoType,
 		type EpisodeRow
 	} from './episodeModel';
 	import {
@@ -225,13 +226,14 @@
 	// roles need no season; the episodes do.
 	function optionsFor(row: EpisodeRow) {
 		const season = row.season ?? discSeason;
-		if (season == null) return ROLE_OPTIONS;
-		return pickerOptions(
+		if (season == null) return withNoType(ROLE_OPTIONS, row);
+		const episodes = pickerOptions(
 			episodeLists.get(season),
 			season,
 			row.seconds,
 			usedEpisodeNumbers(placed.values(), season, row.trackId)
 		);
+		return withNoType(episodes, row);
 	}
 
 	// Picking a season saves nothing: it switches the row's episode list, and

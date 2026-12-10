@@ -7,6 +7,8 @@ import {
 	formatLength,
 	pickerOptions,
 	parseHandPick,
+	withNoType,
+	NO_TYPE,
 	pickedEpisodeName,
 	usedEpisodeNumbers
 } from '../episodeModel';
@@ -103,6 +105,11 @@ describe('buildRows', () => {
 		const id = identity();
 		id.tracks![5].identity_provenance = { role: 'manual' };
 		expect(buildRows(tracks, id, null)[5]).toMatchObject({ handSet: true, origin: { kind: 'you' } });
+	});
+	it('a main-feature row reads Main feature and picks main', () => {
+		const id = identity();
+		id.tracks![5].role = 'main';
+		expect(buildRows(tracks, id, null)[5]).toMatchObject({ code: 'Main feature', pickValue: 'main' });
 	});
 	it('a preview marks changed rows', () => {
 		const preview: MatchPreview = {
@@ -203,6 +210,7 @@ describe('pickerOptions', () => {
 			['s1e1', 'E01 First, 50m'],
 			['s0e1', 'S00E01 Pilot, 74m, special'],
 			['s1e2', 'E02 No runtime'],
+			['main', 'Main feature'],
 			['extra', 'Extra'],
 			['trailer', 'Trailer'],
 			['other', 'Other']
@@ -216,6 +224,7 @@ describe('pickerOptions', () => {
 		expect(pickerOptions(eps, 1, null, new Set()).map((o) => o.value)).toEqual([
 			's1e1',
 			's1e3',
+			'main',
 			'extra',
 			'trailer',
 			'other'
@@ -271,8 +280,12 @@ describe('usedEpisodeNumbers', () => {
 });
 
 describe('parseHandPick', () => {
-	it.each(['extra', 'trailer', 'other'])('reads %s as that role', (role) => {
+	it.each(['main', 'extra', 'trailer', 'other'])('reads %s as that role', (role) => {
 		expect(parseHandPick(role)).toEqual({ role });
+	});
+
+	it('reads No type as clearing the role', () => {
+		expect(parseHandPick(NO_TYPE)).toEqual({ role: null });
 	});
 
 	it('reads s2e5 as season 2, episode 5', () => {
@@ -298,10 +311,24 @@ describe('parseHandPick', () => {
 			['s3e1', { season: 3, episode: 1 }],
 			['s0e2', { season: 0, episode: 2 }],
 			['s3e4', { season: 3, episode: 4 }],
+			['main', { role: 'main' }],
 			['extra', { role: 'extra' }],
 			['trailer', { role: 'trailer' }],
 			['other', { role: 'other' }]
 		]);
+	});
+});
+
+describe('withNoType', () => {
+	const options = [{ value: 'extra', label: 'Extra' }];
+	const noType = { value: NO_TYPE, label: 'No type' };
+
+	it.each(['main', 'extra', 'trailer', 'other', 'play_all'])('offers No type on a %s row', (pickValue) => {
+		expect(withNoType(options, { pickValue })).toEqual([...options, noType]);
+	});
+
+	it.each(['', 's1e4', 'constructor'])('offers no No type for %j', (pickValue) => {
+		expect(withNoType(options, { pickValue })).toBe(options);
 	});
 });
 

@@ -417,6 +417,23 @@ describe('EpisodeMatchPanel set by hand', () => {
 		await waitFor(() => expect(fetchIdentity.mock.calls.length).toBe(before + 1));
 	});
 
+	it('clears an extra back to no type by hand', async () => {
+		renderComponent(EpisodeMatchPanel, { props: { job: job({ season: 1 }), tracks, matching: false } });
+		const select = (await screen.findByLabelText('Set placement for t05')) as HTMLSelectElement;
+		await waitFor(() => expect(select.options.length).toBeGreaterThan(5));
+		expect(select.value).toBe('extra');
+		expect([...select.options].at(-1)?.text).toBe('No type');
+		await fireEvent.change(select, { target: { value: 'none' } });
+		expect(updateTrack).toHaveBeenCalledWith('job_1', 'trk_5', { role: null });
+	});
+
+	it('offers no No type on an episode row', async () => {
+		renderComponent(EpisodeMatchPanel, { props: { job: job({ season: 1 }), tracks, matching: false } });
+		const select = (await screen.findByLabelText('Set placement for t03')) as HTMLSelectElement;
+		await waitFor(() => expect(select.options.length).toBeGreaterThan(5));
+		expect([...select.options].map((o) => o.value)).not.toContain('none');
+	});
+
 	it('picks an episode by hand', async () => {
 		renderComponent(EpisodeMatchPanel, { props: { job: job({ season: 1 }), tracks, matching: false } });
 		const select = await screen.findByLabelText('Set placement for t03');
@@ -433,7 +450,7 @@ describe('EpisodeMatchPanel set by hand', () => {
 	it('lists specials as season 0 and offers Extra / Trailer / Other', async () => {
 		renderComponent(EpisodeMatchPanel, { props: { job: job({ season: 1 }), tracks, matching: false } });
 		const select = (await screen.findByLabelText('Set placement for t00')) as HTMLSelectElement;
-		await waitFor(() => expect(select.options.length).toBe(7));
+		await waitFor(() => expect(select.options.length).toBe(8));
 		// The picker shows t00's own placement first (the list does not offer it
 		// here); t03 holds S01E04, so it is marked used and sorts after the special.
 		expect(select.value).toBe('s1e1');
@@ -442,6 +459,7 @@ describe('EpisodeMatchPanel set by hand', () => {
 			['s1e1', 'S01E01 Ep 1'],
 			['s0e1', 'S00E01 The Night Stalker, 74m, special'],
 			['s1e4', 'E04 The Vampire, 51m (used)'],
+			['main', 'Main feature'],
 			['extra', 'Extra'],
 			['trailer', 'Trailer'],
 			['other', 'Other']
@@ -824,7 +842,7 @@ describe('EpisodeMatchPanel per-row season', () => {
 		expect(seasonOf('t00').selectedOptions[0].text).toBe('-');
 		const select = screen.getByLabelText('Set placement for t00') as HTMLSelectElement;
 		expect(select).toBeEnabled();
-		expect([...select.options].map((o) => o.value)).toEqual(['', 'extra', 'trailer', 'other']);
+		expect([...select.options].map((o) => o.value)).toEqual(['', 'main', 'extra', 'trailer', 'other']);
 		await fireEvent.change(select, { target: { value: 'extra' } });
 		expect(updateTrack).toHaveBeenCalledWith('job_1', 'trk_0', { role: 'extra' });
 		expect(fetchEpisodes).not.toHaveBeenCalled();

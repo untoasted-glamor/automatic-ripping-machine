@@ -34,12 +34,15 @@ export interface EpisodeRow {
 
 const RAN = new Set(['ok', 'miss', 'skipped', 'error']);
 const NON_EPISODE: Record<string, string> = {
+	main: 'Main feature',
 	extra: 'Extra',
 	trailer: 'Trailer',
 	other: 'Other',
 	play_all: 'Play-all'
 };
-const ROLES = ['extra', 'trailer', 'other'] as const;
+const ROLES = ['main', 'extra', 'trailer', 'other'] as const;
+/** The picker value that clears a title's type (saved as `role: null`). */
+export const NO_TYPE = 'none';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -151,6 +154,15 @@ export function buildRows(
 // a detector sets it, so the picker does not offer it (fork).
 export const ROLE_OPTIONS = ROLES.map((value) => ({ value, label: NON_EPISODE[value] }));
 
+/** A row's by-hand choices: `options`, then "No type" when the row has a
+ * type to clear (a title the menu wrongly made an extra goes back to none). */
+export function withNoType(
+	options: { value: string; label: string }[],
+	row: Pick<EpisodeRow, 'pickValue'>
+): { value: string; label: string }[] {
+	return Object.hasOwn(NON_EPISODE, row.pickValue) ? [...options, { value: NO_TYPE, label: 'No type' }] : options;
+}
+
 /** The episode numbers the other tracks of a season already hold, a
  * two-part episode's whole span included: `pickerOptions` marks them
  * used. */
@@ -191,12 +203,13 @@ export function pickerOptions(
 	return [...items.map(({ value, label }) => ({ value, label })), ...ROLE_OPTIONS];
 }
 
-/** A picker value read back: a role, or an episode by its season and
- * number. */
-export type HandPick = { role: (typeof ROLES)[number] } | { season: number; episode: number };
+/** A picker value read back: a role (null clears it), or an episode by its
+ * season and number. */
+export type HandPick = { role: (typeof ROLES)[number] | null } | { season: number; episode: number };
 
 /** Reads a value `pickerOptions` gave back; null for any other value. */
 export function parseHandPick(value: string): HandPick | null {
+	if (value === NO_TYPE) return { role: null };
 	const role = ROLES.find((r) => r === value);
 	if (role) return { role };
 	const m = /^s(\d+)e(\d+)$/.exec(value);

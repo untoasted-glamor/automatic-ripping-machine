@@ -559,7 +559,7 @@ describe('EpisodeMatchPanel episode lists', () => {
 		const select = await screen.findByLabelText('Set placement for t04');
 		await waitFor(() => expect(fetchEpisodes).toHaveBeenCalledTimes(1));
 		await settle();
-		expect(optionValues(select as HTMLSelectElement)).toEqual(['', 's1e5', 'extra', 'trailer', 'other']);
+		expect(optionValues(select as HTMLSelectElement)).toEqual(['', 's1e5', 'main', 'extra', 'trailer', 'other']);
 		await reloadOf(component);
 		await settle();
 		expect(fetchEpisodes).toHaveBeenCalledTimes(1);
@@ -663,7 +663,7 @@ describe('EpisodeMatchPanel by-hand saves', () => {
 		fetchIdentity.mockResolvedValue(id);
 		renderComponent(EpisodeMatchPanel, { props: panelProps() });
 		const select = await screen.findByLabelText('Set placement for t03');
-		expect(optionValues(select as HTMLSelectElement)).toEqual(['', 's0e3', 'extra', 'trailer', 'other']);
+		expect(optionValues(select as HTMLSelectElement)).toEqual(['', 's0e3', 'main', 'extra', 'trailer', 'other']);
 		await fireEvent.change(select, { target: { value: 's0e3' } });
 		expect(updateTrack).toHaveBeenCalledWith('job_1', 'trk_3', {
 			role: 'episode',
