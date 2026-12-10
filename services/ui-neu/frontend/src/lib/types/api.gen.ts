@@ -4627,7 +4627,7 @@ export type RegisterTranscoderRequest = {
  */
 export type RegisterTranscoderResponse = {
     task: TranscodeTaskView;
-    session: SessionView;
+    session: SessionView | null;
     transcode_preset: TranscodePresetView | null;
     source_track: TrackView;
     /**
@@ -6547,7 +6547,7 @@ export type TranscodeTaskView = {
     /**
      * Session Application Id
      */
-    session_application_id: string;
+    session_application_id?: string | null;
     /**
      * Job Id
      */

@@ -166,6 +166,22 @@ def test_register_returns_bundle() -> None:
     assert body["session"]["id"] == "ses_x"
 
 
+def test_register_hands_a_session_with_no_transcode_preset_none() -> None:
+    """A passthrough session (no transcode preset): the bundle carries no preset."""
+    db = FakeSession()
+    _seed(db)
+    db.rows["sessions"][0].transcode_preset_id = None
+    app = _make_app(db)
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/transcoder/register",
+            json={"task_id": "txt_1", "hostname": _HOSTNAME, "hw_caps": {"cpu_count": 8}},
+            headers=_SERVICE_AUTH,
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["transcode_preset"] is None
+
+
 def test_register_refuses_when_track_has_no_output_path() -> None:
     db = FakeSession()
     _seed(db)

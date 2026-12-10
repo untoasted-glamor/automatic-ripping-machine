@@ -19,6 +19,7 @@ from arm_backend.config import Settings
 from arm_backend.gpu_claim import release_gpu_for_task
 from arm_backend.sidecars import is_sidecar_of
 from arm_backend.task_kinds import rules_for
+from arm_backend.task_owner import job_id_of, task_application
 from arm_common import (
     SessionApplication,
     SessionApplicationStatus,
@@ -77,13 +78,9 @@ class TranscodeSweeps:
         touched = 0
         for task in stale:
             # Per-task wrap so the per-job log view picks up every line emitted
-            # for this task. job_id is loaded once via application.
-            stale_application = (
-                await db.execute(
-                    select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id)
-                )
-            ).scalar_one_or_none()
-            stale_job_id = stale_application.job_id if stale_application is not None else None
+            # for this task. job_id is loaded once, through the application.
+            stale_application = await task_application(db, task)
+            stale_job_id = await job_id_of(db, task, stale_application)
             with with_log_context(
                 job_id=stale_job_id,
                 track_id=task.source_track_id,
@@ -115,16 +112,7 @@ class TranscodeSweeps:
                     from arm_backend.transcode_apply import emit_task_failed, settle_session_application
 
                     await emit_task_failed(self._hub, db, task)
-                    # Race guard: the app row appearing between the two checks.
-                    if stale_application is None:  # pragma: no cover
-                        # Re-load defensively in case the row appeared between checks.
-                        stale_application = (
-                            await db.execute(
-                                select(SessionApplication).where(
-                                    col(SessionApplication.id) == task.session_application_id
-                                )
-                            )
-                        ).scalar_one()
+                    # A task with no application (a menu preview) has none to settle.
                     await settle_session_application(db, self._hub, stale_application)
                 else:
                     task.status = TranscodeTaskStatus.QUEUED

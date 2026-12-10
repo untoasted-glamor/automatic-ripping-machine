@@ -1,13 +1,13 @@
 """The `menu_preview` task (fork only, disc menus M1): queued by the dispatcher sweep once a job's menu is copied and
-its rip is complete, spawned in the menu preview image with `/raw` read-write and no GPU, registered with the menu
-folder, and turned into name proposals at /complete.
+its rip is complete (or it waits at stop 2), with no session application (migration 0057), spawned in the menu preview
+image with `/raw` read-write and no GPU, registered with the menu folder, and turned into name proposals at /complete.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -33,7 +33,6 @@ from arm_common import (  # noqa: E402
     DiscType,
     Job,
     JobStatus,
-    SessionApplication,
     SessionApplicationStatus,
     Track,
     TrackKind,
@@ -71,7 +70,7 @@ def _menu_track(**kw: Any) -> Track:
 def _preview_task(status: TranscodeTaskStatus = TranscodeTaskStatus.QUEUED, **kw: Any) -> TranscodeTask:
     fields: dict[str, Any] = dict(
         id="txt_prev",
-        session_application_id="sap_x",
+        session_application_id=None,
         source_track_id="trk_menu",
         kind=TranscodeTaskKind.MENU_PREVIEW,
         status=status,
@@ -84,7 +83,13 @@ def _preview_task(status: TranscodeTaskStatus = TranscodeTaskStatus.QUEUED, **kw
     return TranscodeTask(**fields)
 
 
-def _db(*, ripped: bool = True, application: bool = True, track: Track | None = None) -> FakeSession:
+def _db(
+    *,
+    ripped: bool = True,
+    application: bool = True,
+    track: Track | None = None,
+    status: JobStatus = JobStatus.RIPPED,
+) -> FakeSession:
     db = _app_with_one_task(TranscodeTaskStatus.DONE)
     if not application:
         db.rows["session_applications"] = []
@@ -93,7 +98,7 @@ def _db(*, ripped: bool = True, application: bool = True, track: Track | None = 
             id=JOB,
             disc_type=DiscType.BLURAY,
             title="Show",
-            status=JobStatus.RIPPED,
+            status=status,
             metadata_json={},
             ripped_at=datetime.now(UTC) if ripped else None,
         )
@@ -140,9 +145,10 @@ async def test_the_sweep_queues_one_preview_once_the_rip_is_complete() -> None:
     hub = _Hub()
     assert await sweep_menu_previews(db, hub) == 1  # type: ignore[arg-type]
     [task] = _tasks(db)
-    assert (task.session_application_id, task.source_track_id, task.status) == ("sap_x", "trk_menu", "queued")
+    assert (task.session_application_id, task.source_track_id, task.status) == (None, "trk_menu", "queued")
     assert task.output_path == f"{MENU}/preview"
     assert hub.events[0]["event_type"] == "task.queued"
+    assert hub.events[0]["payload"]["session_application_id"] is None
     # Never twice, even once that one failed.
     task.status = TranscodeTaskStatus.FAILED
     assert await sweep_menu_previews(db) == 0  # type: ignore[arg-type]
@@ -152,11 +158,10 @@ async def test_the_sweep_queues_one_preview_once_the_rip_is_complete() -> None:
     "db",
     [
         _db(ripped=False),
-        _db(application=False),
         _db(track=_menu_track(output_path=None)),
         _db(track=_menu_track(status=TrackStatus.IN_PROGRESS)),
     ],
-    ids=["rip-not-complete", "no-application", "no-folder", "not-copied"],
+    ids=["rip-not-complete", "no-folder", "not-copied"],
 )
 async def test_the_sweep_waits(db: FakeSession) -> None:
     assert await sweep_menu_previews(db) == 0  # type: ignore[arg-type]
@@ -169,15 +174,11 @@ async def test_the_sweep_skips_a_menu_whose_job_is_gone() -> None:
     assert await sweep_menu_previews(db) == 0  # type: ignore[arg-type]
 
 
-async def test_the_newest_application_owns_the_task() -> None:
-    db = _db()
-    db.rows["session_applications"].append(
-        SessionApplication(
-            id="sap_y", session_id="ses_x", job_id=JOB, status=SessionApplicationStatus.DONE, overwrite=False
-        )
-    )
-    await sweep_menu_previews(db)  # type: ignore[arg-type]
-    assert _tasks(db)[0].session_application_id == "sap_y"
+async def test_a_disc_at_stop_2_with_no_session_gets_its_preview() -> None:
+    # The menu is read before any session is chosen, so its names are on the title rows when titles are chosen.
+    db = _db(ripped=False, application=False, status=JobStatus.AWAITING_TITLES)
+    assert await sweep_menu_previews(db) == 1  # type: ignore[arg-type]
+    assert _tasks(db)[0].session_application_id is None
 
 
 async def test_a_preview_by_hand() -> None:
@@ -190,15 +191,15 @@ async def test_a_preview_by_hand() -> None:
         await queue_menu_preview(db, job, None)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    ("db", "why"),
-    [
-        (_db(track=_menu_track(status=TrackStatus.SKIPPED)), "hasn't been copied"),
-        (_db(application=False), "no session applied"),
-    ],
-)
-async def test_a_preview_by_hand_is_refused(db: FakeSession, why: str) -> None:
-    with pytest.raises(PreviewRefused, match=why):
+async def test_a_preview_by_hand_needs_no_session() -> None:
+    db = _db(ripped=False, application=False, status=JobStatus.AWAITING_TITLES)
+    task = await queue_menu_preview(db, db.rows["jobs"][0], None)  # type: ignore[arg-type]
+    assert (task.status, task.session_application_id) == (TranscodeTaskStatus.QUEUED, None)
+
+
+async def test_a_preview_by_hand_is_refused_with_no_copied_menu() -> None:
+    db = _db(track=_menu_track(status=TrackStatus.SKIPPED))
+    with pytest.raises(PreviewRefused, match="hasn't been copied"):
         await queue_menu_preview(db, db.rows["jobs"][0], None)  # type: ignore[arg-type]
 
 
@@ -275,6 +276,25 @@ async def test_a_failure_to_fail_an_unrunnable_preview_does_not_abort_the_tick()
     assert _tasks(db)[0].status == TranscodeTaskStatus.QUEUED
 
 
+async def test_a_stale_preview_hard_fails_with_no_session_to_settle() -> None:
+    db = _db()
+    db.rows["transcode_tasks"].append(
+        _preview_task(
+            TranscodeTaskStatus.IN_PROGRESS,
+            claimed_by="arm-transcode-dead",
+            claim_heartbeat_at=datetime.now(UTC) - timedelta(seconds=200),
+            attempts=3,
+        )
+    )
+    disp = TranscodeDispatcher(_settings(ARM_TRANSCODE_MAX_ATTEMPTS=3), _db_factory(db), MagicMock(), WSHub())
+
+    assert await disp.sweeps.sweep_stale_claims(db) == 1  # type: ignore[arg-type]
+
+    assert _tasks(db)[0].status == TranscodeTaskStatus.FAILED
+    # The encode's application is left as it was.
+    assert db.rows["session_applications"][0].status == SessionApplicationStatus.QUEUED
+
+
 async def test_the_tick_runs_the_sweep() -> None:
     db = _db()
     disp = _dispatcher(db, None)
@@ -325,6 +345,78 @@ def test_register_hands_a_preview_its_menu_folder() -> None:
     body = r.json()
     assert body["task"]["kind"] == "menu_preview"
     assert body["raw_input_path"] == MENU and body["transcode_preset"] is None
+    # No session application, so no session.
+    assert body["task"]["session_application_id"] is None and body["session"] is None
+
+
+def test_register_hands_an_older_preview_its_session() -> None:
+    # A preview queued before migration 0057 keeps its application.
+    db = _router_db()
+    db.rows["transcode_tasks"][-1].session_application_id = "sap_x"
+    with TestClient(_transcoder_app(db)) as client:
+        r = client.post(
+            "/api/transcoder/register",
+            json={"task_id": "txt_prev", "hostname": _HOSTNAME, "hw_caps": {"cpu_count": 4}},
+            headers=_SERVICE_AUTH,
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["session"]["id"] == "ses_x"
+
+
+def test_register_refuses_an_encode_with_no_session_application() -> None:
+    db = _router_db()
+    encode = _tasks(db, TranscodeTaskKind.ENCODE)[0]
+    encode.status, encode.session_application_id, encode.source_track_id = TranscodeTaskStatus.QUEUED, None, "trk_7"
+    with TestClient(_transcoder_app(db)) as client:
+        r = client.post(
+            "/api/transcoder/register",
+            json={"task_id": encode.id, "hostname": _HOSTNAME, "hw_caps": {"cpu_count": 4}},
+            headers=_SERVICE_AUTH,
+        )
+    assert r.status_code == 409
+    assert r.json()["detail"] == "encode task has no session application"
+
+
+class _JobHub(WSHub):
+    """Records each event's type and job."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[tuple[str, str | None]] = []
+
+    async def emit(self, *, event_type: str, job_id: str | None = None, **_kw: Any) -> None:  # type: ignore[override]
+        self.events.append((event_type, job_id))
+
+
+def _client_with_hub(db: FakeSession) -> tuple[TestClient, _JobHub]:
+    app = _transcoder_app(db)
+    hub = _JobHub()
+    app.state.ws_hub = hub
+    return TestClient(app), hub
+
+
+def test_claiming_a_preview_starts_no_session_and_names_its_job() -> None:
+    db = _router_db()
+    preview = _tasks(db)[0]
+    preview.status, preview.claimed_by = TranscodeTaskStatus.QUEUED, None
+    client, hub = _client_with_hub(db)
+    with client:
+        r = client.post("/api/transcoder/tasks/txt_prev/claim", headers=_SERVICE_AUTH)
+    assert r.status_code == 200, r.text
+    assert hub.events == [("task.started", JOB)]
+    assert db.rows["session_applications"][0].status == SessionApplicationStatus.QUEUED
+
+
+def test_a_failed_preview_settles_no_session_and_names_its_job() -> None:
+    db = _router_db()
+    client, hub = _client_with_hub(db)
+    with client:
+        r = client.patch(
+            "/api/transcoder/tasks/txt_prev/fail", json={"last_error": "walk failed"}, headers=_SERVICE_AUTH
+        )
+    assert r.status_code == 200, r.text
+    assert hub.events == [("task.failed", JOB)]
+    assert db.rows["session_applications"][0].status == SessionApplicationStatus.QUEUED
 
 
 def test_register_refuses_a_preview_with_no_menu() -> None:

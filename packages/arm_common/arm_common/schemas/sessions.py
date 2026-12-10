@@ -248,8 +248,9 @@ class TranscodeTaskView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    session_application_id: str
-    # Resolved from the task's SessionApplication.job_id; populated by
+    # None for a `menu_preview` task (fork only): it runs before any session is chosen.
+    session_application_id: str | None = None
+    # The task's job (its application's, else its source track's); populated by
     # GET /api/transcodes so the transcode card can link to the job detail.
     # None at other build sites (the card list is the only consumer).
     job_id: str | None = None

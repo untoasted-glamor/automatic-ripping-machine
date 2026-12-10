@@ -279,13 +279,21 @@ async def test_the_stop_waits_for_its_menu_preview(running: TranscodeTaskStatus)
     assert _excluded(db)["trk_0"] is True  # no ticks yet
 
 
-@pytest.mark.parametrize("preview", ["done", "failed", "no-menu", "no-application"], ids=lambda p: f"preview-{p}")
+async def test_the_stop_waits_for_a_copied_menu_with_no_preview_yet() -> None:
+    # The sweep queues one (no session application needed), so the menu's names come before the ticks.
+    db = _db(review_requires_confirm=True)
+    db.rows["tracks"].append(_menu())
+
+    assert await sweep_choose_titles(db, _Hub()) == 0
+
+    assert db.rows["jobs"][0].wait_start_time is None
+
+
+@pytest.mark.parametrize("preview", ["done", "failed", "no-menu"], ids=lambda p: f"preview-{p}")
 async def test_it_opens_once_there_is_no_preview_to_wait_for(preview: str) -> None:
     db = _db(review_requires_confirm=True)
     if preview in ("done", "failed"):
         _with_preview(db, TranscodeTaskStatus(preview))
-    elif preview == "no-application":
-        db.rows["tracks"].append(_menu())
 
     assert await sweep_choose_titles(db, _Hub()) == 1
 

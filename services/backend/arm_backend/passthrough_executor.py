@@ -104,7 +104,7 @@ class _PassthroughRun:
     _application: SessionApplication | None
     _job_id: str | None
     _source_track_id: str
-    _session_application_id: str
+    _session_application_id: str | None  # an encode task always has one
     _track: Track | None
     _track_output_path: str | None
     _task_output_path: str | None

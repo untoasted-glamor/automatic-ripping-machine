@@ -41,6 +41,7 @@ from arm_backend.docker_client import HealingDockerClient
 from arm_backend.docker_probe import TtlProbe, probe_backend_url, probe_docker
 from arm_backend.subtitle_ocr_tasks import subtitle_ocr_inputs
 from arm_backend.task_kinds import rules_for
+from arm_backend.task_owner import task_application, task_job_id
 
 
 from arm_backend.gpu_claim import (
@@ -66,7 +67,6 @@ from arm_common import (
     Gpu,
     GpuStatus,
     GpuVendor,
-    SessionApplication,
     TranscodePreset,
     TranscodeTask,
     TranscodeTaskKind,
@@ -229,14 +229,8 @@ class _SpawnPass:
         return task
 
     async def _job_id_for(self, task: TranscodeTask) -> str | None:
-        # Load the owning application once so the spawn log lines carry
-        # job_id for the per-job log view (Phase 12).
-        application = (
-            await self._db.execute(
-                select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id)
-            )
-        ).scalar_one_or_none()
-        return application.job_id if application is not None else None
+        # So the spawn log lines carry job_id for the per-job log view (Phase 12).
+        return await task_job_id(self._db, task)
 
     async def _run_passthrough_isolated(self, task: TranscodeTask, task_id: str) -> None:
         from arm_backend.passthrough_executor import execute_passthrough_task
@@ -682,7 +676,7 @@ class TranscodeDispatcher:
             .scalars()
             .all()
         )
-        queued = {task.id: task.session_application_id for task in tasks if task.status == TranscodeTaskStatus.QUEUED}
+        queued = {task.id: task for task in tasks if task.status == TranscodeTaskStatus.QUEUED}
         threshold = self._settings.ARM_TRANSCODE_STALE_THRESHOLD_SECONDS
         now = time.monotonic()
         for task_id, (spawned_at, _) in list(self._starting.items()):
@@ -691,11 +685,9 @@ class TranscodeDispatcher:
                 continue
             if now - spawned_at < threshold:
                 continue
-            application_id = queued[task_id]
-            application = (
-                await db.execute(select(SessionApplication).where(col(SessionApplication.id) == application_id))
-            ).scalar_one_or_none()
-            job_id = application.job_id if application is not None else None
+            task = queued[task_id]
+            application_id = task.session_application_id
+            job_id = await task_job_id(db, task)
             with with_log_context(job_id=job_id, session_application_id=application_id):
                 try:
                     await asyncio.to_thread(self._remove_task_containers, task_id)
@@ -867,12 +859,7 @@ class TranscodeDispatcher:
         task.last_error = reason
         logger.error("transcode task failed before spawn task_id=%s: %s", task.id, reason)
         await emit_task_failed(self._hub, db, task)
-        application = (
-            await db.execute(
-                select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id)
-            )
-        ).scalar_one()
-        await settle_session_application(db, self._hub, application)
+        await settle_session_application(db, self._hub, await task_application(db, task))
         await db.commit()
 
     def host_paths_set(self) -> bool:
@@ -1027,6 +1014,7 @@ class TranscodeDispatcher:
             still_running = row.status == TranscodeTaskStatus.IN_PROGRESS
             application_id = row.session_application_id
             track_id = row.source_track_id
+            job_id = await task_job_id(db, row)
 
         # Force-stop the container if the transcoder didn't honour the WS
         # cancel inside the grace window. No docker client (ripper-only
@@ -1052,10 +1040,6 @@ class TranscodeDispatcher:
             # Race guard: row deleted between the post-grace fetch and here.
             if row is None:  # pragma: no cover
                 return
-            application = (
-                await db.execute(select(SessionApplication).where(col(SessionApplication.id) == application_id))
-            ).scalar_one_or_none()
-            job_id = application.job_id if application is not None else None
             # A docker-stopped transcoder never calls /fail, and the FK only
             # nulls the claim; release here or the GPU stays BUSY for good.
             await release_gpu_for_task(db, task_id)

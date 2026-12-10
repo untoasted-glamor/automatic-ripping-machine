@@ -10,11 +10,15 @@ backend reads `preview.json` and makes the job's name proposals
 (`arm_backend.disc_menus.proposals`).
 
 Queued by the dispatcher's sweep (`sweep_menu_previews`), never from a rip
-event: for a job whose menu track is `done`, whose rip is complete
+event: for a job whose menu track is `done` and whose rip is complete
 (`ripped_at` set) or which waits at stop 2 (`awaiting_titles`, fork only: its
-titles are named before they're chosen), and which has a session application
-(a task row needs one), once, when no preview task exists for that track. A failed preview stays
-failed until the job page asks for another (`queue_menu_preview`).
+titles are named before they're chosen), once, when no preview task exists for
+that track. A failed preview stays failed until the job page asks for another
+(`queue_menu_preview`).
+
+A preview task has no session application (migration 0057): the menu is read
+before any session is chosen, and its job is its source track's
+(`arm_backend.task_owner`).
 """
 
 from __future__ import annotations
@@ -29,7 +33,6 @@ from arm_backend.ws import WSHub
 from arm_common import (
     Job,
     JobStatus,
-    SessionApplication,
     Track,
     TrackKind,
     TrackStatus,
@@ -48,14 +51,6 @@ def menu_dir_of(track: Track) -> Path | None:
     if track.kind != TrackKind.DISC_MENU or track.status != TrackStatus.DONE or not track.output_path:
         return None
     return Path(track.output_path)
-
-
-async def _newest_application(db: AsyncSession, job_id: str) -> SessionApplication | None:
-    rows = (
-        (await db.execute(select(SessionApplication).where(col(SessionApplication.job_id) == job_id))).scalars().all()
-    )
-    # ULID ids sort by creation.
-    return max(rows, key=lambda a: a.id, default=None)
 
 
 async def preview_tasks_of(db: AsyncSession, track_id: str) -> list[TranscodeTask]:
@@ -85,13 +80,10 @@ async def menu_preview_inputs(db: AsyncSession, task: TranscodeTask) -> tuple[Pa
     return menu_dir, None
 
 
-async def _queue(db: AsyncSession, job: Job, track: Track, hub: WSHub | None) -> TranscodeTask | None:
-    application = await _newest_application(db, job.id)
-    if application is None:
-        return None
+async def _queue(db: AsyncSession, job: Job, track: Track, hub: WSHub | None) -> TranscodeTask:
     task = TranscodeTask(
         kind=TranscodeTaskKind.MENU_PREVIEW,
-        session_application_id=application.id,
+        session_application_id=None,
         source_track_id=track.id,
         output_path=f"{track.output_path}/preview",
         status=TranscodeTaskStatus.QUEUED,
@@ -105,7 +97,7 @@ async def _queue(db: AsyncSession, job: Job, track: Track, hub: WSHub | None) ->
         await hub.emit(
             topic="transcode.events",
             event_type="task.queued",
-            payload={"task_id": task.id, "kind": task.kind.value, "session_application_id": application.id},
+            payload={"task_id": task.id, "kind": task.kind.value, "session_application_id": None},
             job_id=job.id,
             track_id=track.id,
             session=db,
@@ -132,7 +124,8 @@ async def sweep_menu_previews(db: AsyncSession, hub: WSHub | None = None) -> int
         job = (await db.execute(select(Job).where(col(Job.id) == track.job_id))).scalar_one_or_none()
         if job is None or not _preview_due(job):
             continue
-        queued += await _queue(db, job, track, hub) is not None
+        await _queue(db, job, track, hub)
+        queued += 1
     return queued
 
 
@@ -141,17 +134,15 @@ def _preview_due(job: Job) -> bool:
 
 
 async def preview_settled(db: AsyncSession, job: Job) -> bool:
-    """Whether stop 2 has no menu preview to wait for (`arm_backend.choose_titles`): the preview ran and ended,
-    or the sweep will never queue one (no copied menu, or no session application)."""
+    """Whether stop 2 has no menu preview to wait for (`arm_backend.choose_titles`): there's no copied menu, or
+    every preview of it has ended. A copied menu with no preview yet isn't settled: the sweep queues one."""
     track = (
         await db.execute(select(Track).where(col(Track.job_id) == job.id).where(col(Track.kind) == TrackKind.DISC_MENU))
     ).scalar_one_or_none()
     if track is None or menu_dir_of(track) is None:
         return True
     tasks = await preview_tasks_of(db, track.id)
-    if tasks:
-        return not any(t.status in _LIVE for t in tasks)
-    return await _newest_application(db, job.id) is None
+    return bool(tasks) and not any(t.status in _LIVE for t in tasks)
 
 
 class PreviewRefused(Exception):
@@ -168,7 +159,4 @@ async def queue_menu_preview(db: AsyncSession, job: Job, hub: WSHub | None) -> T
         raise PreviewRefused("the job's disc menu hasn't been copied")
     if any(t.status in _LIVE for t in await preview_tasks_of(db, track.id)):
         raise PreviewRefused("a menu preview is already queued or running")
-    task = await _queue(db, job, track, hub)
-    if task is None:
-        raise PreviewRefused("the job has no session applied yet")
-    return task
+    return await _queue(db, job, track, hub)

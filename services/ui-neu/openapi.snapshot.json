@@ -17180,7 +17180,14 @@
             "$ref": "#/components/schemas/TranscodeTaskView"
           },
           "session": {
-            "$ref": "#/components/schemas/SessionView"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "transcode_preset": {
             "anyOf": [
@@ -20832,7 +20839,14 @@
             "title": "Id"
           },
           "session_application_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Session Application Id"
           },
           "job_id": {
@@ -21019,7 +21033,6 @@
         "type": "object",
         "required": [
           "id",
-          "session_application_id",
           "source_track_id",
           "status",
           "output_path",

@@ -86,7 +86,8 @@ class RegisterTranscoderResponse(BaseModel):
     """
 
     task: TranscodeTaskView
-    session: SessionView
+    # None for a task with no session application (a `menu_preview`, fork only).
+    session: SessionView | None
     transcode_preset: TranscodePresetView | None
     source_track: TrackView
     raw_input_path: str | None

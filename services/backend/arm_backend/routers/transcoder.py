@@ -41,6 +41,7 @@ from arm_backend.disc_menus.packs import menu_pack_inputs
 from arm_backend.disc_menus.preview_tasks import menu_preview_inputs
 from arm_backend.subtitle_ocr_tasks import queue_after_encode, subtitle_ocr_inputs
 from arm_backend.task_kinds import rules_for
+from arm_backend.task_owner import job_id_of, task_application, task_job_id
 
 
 from arm_backend.gpu_claim import release_gpu_for_task
@@ -90,10 +91,7 @@ async def _load_task(db: AsyncSession, task_id: str) -> TranscodeTask:
 
 async def _bind_task_job(db: AsyncSession, task: TranscodeTask) -> None:
     """Tag the rest of the request's log lines with the task's job."""
-    application = (
-        await db.execute(select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id))
-    ).scalar_one_or_none()
-    bind_log_context(job_id=application.job_id if application is not None else None)
+    bind_log_context(job_id=await task_job_id(db, task))
 
 
 def _accepted_sidecars(task: TranscodeTask, output_path: str, reported: list[str]) -> list[str] | None:
@@ -138,17 +136,24 @@ async def register(
             detail=f"task is claimed by a different host: {task.claimed_by}",
         )
 
-    application = (
-        await db.execute(select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id))
-    ).scalar_one()
-    sess = (await db.execute(select(Session).where(col(Session.id) == application.session_id))).scalar_one()
-    transcode_preset: TranscodePreset | None = None
-    if sess.transcode_preset_id is not None:
-        transcode_preset = (
-            await db.execute(select(TranscodePreset).where(col(TranscodePreset.id) == sess.transcode_preset_id))
-        ).scalar_one_or_none()
+    application = await task_application(db, task)
+    sess = await _session_of(db, application)
     track = (await db.execute(select(Track).where(col(Track.id) == task.source_track_id))).scalar_one()
+    if not rules_for(task.kind).encodes:
+        return await _side_task_registration(db, task, sess, track)
+    if application is None or sess is None:
+        # Only a menu preview is written without one (migration 0057).
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"{task.kind.value} task has no session application"
+        )
+    return await _encode_registration(db, task, application, sess, track)
 
+
+async def _side_task_registration(
+    db: AsyncSession, task: TranscodeTask, sess: Session | None, track: Track
+) -> RegisterTranscoderResponse:
+    """The bootstrap bundle of a task that doesn't encode: subtitle OCR, a menu preview or a menu pack."""
+    session_view = SessionView.model_validate(sess) if sess is not None else None
     if task.kind == TranscodeTaskKind.SUBTITLE_OCR:
         # Reads its encode's subtitle sidecars under the media root; the raw
         # rip and the preset don't matter to it.
@@ -157,7 +162,7 @@ async def register(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"subtitle OCR task cannot run: {reason}")
         return RegisterTranscoderResponse(
             task=TranscodeTaskView.model_validate(task),
-            session=SessionView.model_validate(sess),
+            session=session_view,
             transcode_preset=None,
             source_track=TrackView.model_validate(track),
             raw_input_path=None,
@@ -172,7 +177,7 @@ async def register(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"menu preview cannot run: {reason}")
         return RegisterTranscoderResponse(
             task=TranscodeTaskView.model_validate(task),
-            session=SessionView.model_validate(sess),
+            session=session_view,
             transcode_preset=None,
             source_track=TrackView.model_validate(track),
             raw_input_path=str(menu_dir),
@@ -186,7 +191,7 @@ async def register(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"menu pack cannot be built: {reason}")
         return RegisterTranscoderResponse(
             task=TranscodeTaskView.model_validate(task),
-            session=SessionView.model_validate(sess),
+            session=session_view,
             transcode_preset=None,
             source_track=TrackView.model_validate(track),
             raw_input_path=str(pack_menu),
@@ -194,18 +199,33 @@ async def register(
             menu_pack=plan,
         )
 
-    if not rules_for(task.kind).encodes:  # pragma: no cover - every other kind is handled above
-        # A kind with no inputs here yet must never be handed an encode's.
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=f"no transcoder inputs for task kind {task.kind.value}"
-        )
+    # Every kind that doesn't encode is handled above; a new one must never be handed an encode's inputs.
+    raise HTTPException(  # pragma: no cover
+        status_code=status.HTTP_409_CONFLICT, detail=f"no transcoder inputs for task kind {task.kind.value}"
+    )
 
+
+async def _session_of(db: AsyncSession, application: SessionApplication | None) -> Session | None:
+    """The session the task's application applies, or None for a task with no application."""
+    if application is None:
+        return None
+    return (await db.execute(select(Session).where(col(Session.id) == application.session_id))).scalar_one()
+
+
+async def _encode_registration(
+    db: AsyncSession, task: TranscodeTask, application: SessionApplication, sess: Session, track: Track
+) -> RegisterTranscoderResponse:
+    """An encode's bootstrap bundle: its ripped file, the session's preset and the job's track selection."""
     if not track.output_path:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"source track {track.id} has no output_path on disk; rip not yet complete",
         )
-
+    transcode_preset: TranscodePreset | None = None
+    if sess.transcode_preset_id is not None:
+        transcode_preset = (
+            await db.execute(select(TranscodePreset).where(col(TranscodePreset.id) == sess.transcode_preset_id))
+        ).scalar_one_or_none()
     media_root = request_media_root()
     preset_view = TranscodePresetView.model_validate(transcode_preset) if transcode_preset is not None else None
     # The job's own track selection, when set, wins over the preset's.
@@ -227,6 +247,25 @@ def request_media_root() -> str:
     from arm_backend.config import settings
 
     return settings.MEDIA_ROOT
+
+
+async def _start_application(db: AsyncSession, hub: WSHub, application: SessionApplication | None) -> None:
+    """A task's first claim starts its queued application (`session.started`). A task with none starts nothing."""
+    if application is None or application.status != SessionApplicationStatus.QUEUED:
+        return
+    application.status = SessionApplicationStatus.RUNNING
+    await db.flush()
+    await hub.emit(
+        topic="transcode.events",
+        event_type="session.started",
+        payload={
+            "session_application_id": application.id,
+            "session_id": application.session_id,
+            "job_id": application.job_id,
+        },
+        job_id=application.job_id,
+        session=db,
+    )
 
 
 @router.post("/tasks/{task_id}/claim", response_model=ClaimTaskResponse)
@@ -268,23 +307,8 @@ async def claim(
     task.avg_fps = None
     await db.flush()
 
-    application = (
-        await db.execute(select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id))
-    ).scalar_one()
-    if application.status == SessionApplicationStatus.QUEUED:
-        application.status = SessionApplicationStatus.RUNNING
-        await db.flush()
-        await hub.emit(
-            topic="transcode.events",
-            event_type="session.started",
-            payload={
-                "session_application_id": application.id,
-                "session_id": application.session_id,
-                "job_id": application.job_id,
-            },
-            job_id=application.job_id,
-            session=db,
-        )
+    application = await task_application(db, task)
+    await _start_application(db, hub, application)
 
     await hub.emit(
         topic="transcode.events",
@@ -295,7 +319,7 @@ async def claim(
             "claimed_by": task.claimed_by,
             "attempts": task.attempts,
         },
-        job_id=application.job_id,
+        job_id=await job_id_of(db, task, application),
         track_id=task.source_track_id,
         session=db,
     )
@@ -358,10 +382,10 @@ async def complete(
     await release_gpu_for_task(db, task.id)
     await db.flush()
 
-    application = (
-        await db.execute(select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id))
-    ).scalar_one()
-    job_id = application.job_id
+    application = await task_application(db, task)
+    job_id = await job_id_of(db, task, application)
+    # Its application or its source track: both are cascading FKs, so one is always there.
+    assert job_id is not None
 
     await hub.emit(
         topic="transcode.events",
@@ -419,10 +443,8 @@ async def fail(
     await release_gpu_for_task(db, task.id)
     await db.flush()
 
-    application = (
-        await db.execute(select(SessionApplication).where(col(SessionApplication.id) == task.session_application_id))
-    ).scalar_one()
-    job_id = application.job_id
+    application = await task_application(db, task)
+    job_id = await job_id_of(db, task, application)
 
     await hub.emit(
         topic="transcode.events",

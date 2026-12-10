@@ -25,10 +25,12 @@ from arm_common import (
     GpuVendor,
     SessionApplication,
     SessionApplicationStatus,
+    TrackKind,
+    TrackStatus,
     TranscodeTaskStatus,
     User,
 )
-from arm_common.models import TranscodeTask
+from arm_common.models import Track, TranscodeTask
 from arm_common.models.user import GUEST_ROLE
 
 from tests._fakes import FakeSession
@@ -114,7 +116,7 @@ def _task(
     task_id: str = "txt_1",
     *,
     status: TranscodeTaskStatus = TranscodeTaskStatus.QUEUED,
-    session_application_id: str = "sap_1",
+    session_application_id: str | None = "sap_1",
     source_track_id: str = "trk_1",
 ) -> TranscodeTask:
     return TranscodeTask(
@@ -669,6 +671,28 @@ def test_list_transcodes_populates_job_id(signing_key: bytes) -> None:
     tasks = r.json()
     assert tasks, "expected at least one task"
     assert tasks[0]["job_id"] == "job_01JZXR7K3M5Q8N4VWA0000000J"
+
+
+def test_list_transcodes_finds_a_previews_job_through_its_track(signing_key: bytes) -> None:
+    """A menu preview has no SessionApplication: its job is its source track's, in the same poll as an encode's."""
+    db = FakeSession()
+    app, token = _make_app(signing_key, db)
+    db.rows["transcode_tasks"] = [
+        _task("txt_prev", session_application_id=None, source_track_id="trk_menu"),
+        _task("txt_enc", session_application_id="sap_e"),
+        _task("txt_gone", session_application_id=None, source_track_id="trk_gone"),
+    ]
+    db.rows["session_applications"] = [
+        SessionApplication(id="sap_e", session_id="ses_1", job_id="job_enc", status=SessionApplicationStatus.QUEUED)
+    ]
+    db.rows["tracks"] = [
+        Track(id="trk_menu", job_id="job_menu", kind=TrackKind.DISC_MENU, index=-1, source_ref="menu",
+              status=TrackStatus.DONE, attempts=0)
+    ]  # fmt: skip
+    with TestClient(app) as client:
+        r = client.get("/api/transcodes", headers=_auth(token))
+    assert r.status_code == 200
+    assert {t["id"]: t["job_id"] for t in r.json()} == {"txt_prev": "job_menu", "txt_enc": "job_enc", "txt_gone": None}
 
 
 def test_list_transcodes_job_id_none_when_no_application(signing_key: bytes) -> None:

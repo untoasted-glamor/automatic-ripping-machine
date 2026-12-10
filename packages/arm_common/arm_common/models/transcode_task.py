@@ -38,13 +38,17 @@ class TranscodeTask(SQLModel, table=True):
     )
 
     id: str = Field(default_factory=_transcode_task_id, primary_key=True)
-    session_application_id: str = Field(
+    # Every kind but `menu_preview` has one (migration 0057, fork only): a
+    # preview reads the disc menu before any session is chosen, and its job
+    # is its source track's (`arm_backend.task_owner`).
+    session_application_id: str | None = Field(
+        default=None,
         sa_column=Column(
             String,
             ForeignKey("session_applications.id", ondelete="CASCADE"),
-            nullable=False,
+            nullable=True,
             index=True,
-        )
+        ),
     )
     source_track_id: str = Field(sa_column=Column(String, ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False))
     status: TranscodeTaskStatus = Field(

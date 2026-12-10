@@ -125,7 +125,7 @@ def _summarize_transcode_progress(
     is shown through `parked_session_ids`), so it is left out of the rollup;
     otherwise a ripped job would read "Transcoding 0/0" forever.
     """
-    tasks_by_app: dict[str, list[TranscodeTask]] = {}
+    tasks_by_app: dict[str | None, list[TranscodeTask]] = {}
     for t in tasks:
         tasks_by_app.setdefault(t.session_application_id, []).append(t)
 
@@ -207,7 +207,7 @@ async def _apps_and_tasks_for(
             .scalars()
             .all()
         )
-        sa_id_to_job: dict[str, str] = {}
+        sa_id_to_job: dict[str | None, str] = {}
         for sa in sa_rows:
             sas_by_job.setdefault(sa.job_id, []).append(sa)
             sa_id_to_job[sa.id] = sa.job_id

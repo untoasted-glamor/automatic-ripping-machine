@@ -25,9 +25,10 @@ from arm_backend.transcode_queue import count_queued_encode_tasks, max_parallel_
 from arm_backend.db import get_session
 from arm_backend.log_reader import LOG_DIR, effective_cap, file_log_lines, file_log_slice
 from arm_backend.task_kinds import rules_for
+from arm_backend.task_owner import task_job_id
 from arm_common import Gpu, GpuStatus, SessionApplication, TranscodeTaskStatus, User
 from arm_common.encoders import gpu_is_usable
-from arm_common.models import TranscodeTask
+from arm_common.models import Track, TranscodeTask
 from arm_common.schemas import TranscodeStatsView, TranscodeTaskView, TranscodeWorkerView
 
 router = APIRouter(prefix="/api/transcodes", tags=["transcodes"])
@@ -61,25 +62,44 @@ async def list_transcodes(
     if session_application_id is not None:
         stmt = stmt.where(col(TranscodeTask.session_application_id) == session_application_id)
     tasks = list((await db.execute(stmt)).scalars().all())
-
-    # Resolve each task's job_id via its SessionApplication (single-table select,
-    # FakeSession-safe — no JOIN).
-    sa_ids = {t.session_application_id for t in tasks}
-    job_by_sa: dict[str, str] = {}
-    if sa_ids:
-        sas = list(
-            (await db.execute(select(SessionApplication).where(col(SessionApplication.id).in_(tuple(sa_ids)))))
-            .scalars()
-            .all()
-        )
-        job_by_sa = {sa.id: sa.job_id for sa in sas}
+    job_by_task = await _job_ids_by_task(db, tasks)
 
     def _view(t: TranscodeTask) -> TranscodeTaskView:
         tv = TranscodeTaskView.model_validate(t)
-        tv.job_id = job_by_sa.get(t.session_application_id)
+        tv.job_id = job_by_task.get(t.id)
         return tv
 
     return [_view(t) for t in tasks]
+
+
+async def _job_ids_by_task(db: AsyncSession, tasks: list[TranscodeTask]) -> dict[str, str]:
+    """Each task's job: its application's, else its source track's (a menu preview has no application). One
+    single-table select per table (FakeSession-safe, no JOIN): the Transcoder page polls this."""
+    app_ids = {t.session_application_id for t in tasks if t.session_application_id is not None}
+    track_ids = {t.source_track_id for t in tasks if t.session_application_id is None}
+    job_by_app = await _job_by_application(db, app_ids)
+    job_by_track = await _job_by_track(db, track_ids)
+    found = {
+        t.id: job_by_app.get(t.session_application_id)
+        if t.session_application_id is not None
+        else job_by_track.get(t.source_track_id)
+        for t in tasks
+    }
+    return {task_id: job_id for task_id, job_id in found.items() if job_id is not None}
+
+
+async def _job_by_application(db: AsyncSession, ids: set[str]) -> dict[str, str]:
+    if not ids:
+        return {}
+    rows = (await db.execute(select(SessionApplication).where(col(SessionApplication.id).in_(tuple(ids))))).scalars()
+    return {row.id: row.job_id for row in rows.all()}
+
+
+async def _job_by_track(db: AsyncSession, ids: set[str]) -> dict[str, str]:
+    if not ids:
+        return {}
+    rows = (await db.execute(select(Track).where(col(Track.id).in_(tuple(ids))))).scalars()
+    return {row.id: row.job_id for row in rows.all()}
 
 
 @router.get("/stats", response_model=TranscodeStatsView)
@@ -228,10 +248,7 @@ async def delete_transcode(
         return
 
     # QUEUED or terminal (DONE/FAILED): delete synchronously and emit.
-    application = (
-        await db.execute(select(SessionApplication).where(col(SessionApplication.id) == row.session_application_id))
-    ).scalar_one_or_none()
-    job_id = application.job_id if application is not None else None
+    job_id = await task_job_id(db, row)
     track_id = row.source_track_id
     application_id = row.session_application_id
 

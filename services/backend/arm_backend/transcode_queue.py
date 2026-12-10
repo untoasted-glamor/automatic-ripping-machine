@@ -68,7 +68,8 @@ async def count_queued_encode_tasks(db: AsyncSession) -> int:
     if not queued:
         return 0
     app_ids = {task.session_application_id for task in queued}
-    session_by_app = {
+    # Keyed like the tasks' links (every encode task has an application).
+    session_by_app: dict[str | None, str] = {
         app.id: app.session_id
         for app in (await db.execute(select(SessionApplication).where(col(SessionApplication.id).in_(app_ids))))
         .scalars()
