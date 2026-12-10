@@ -552,7 +552,7 @@ async def _take_retry_arm(session: AsyncSession, job: Job, existing: Sequence[Tr
     return retry, drive
 
 
-async def _ensure_ripping(session: AsyncSession, job: Job) -> None:
+def _ensure_ripping(job: Job) -> None:
     # Tracks already exist (crash-resume, or the timed review gate persisted
     # them at identify and the operator's Start already moved the job to
     # RIPPING). Ensure the RIPPING transition happened — previously this
@@ -565,8 +565,6 @@ async def _ensure_ripping(session: AsyncSession, job: Job) -> None:
         job.status = JobStatus.RIPPING
         if job.started_at is None:
             job.started_at = datetime.now(timezone.utc)
-        await session.commit()
-        await session.refresh(job)
 
 
 def _require_startable(job: Job) -> None:
@@ -669,7 +667,12 @@ async def rip_start(
     existing = await _job_tracks(session, job.id)
     if existing:
         retry, drive = await _take_retry_arm(session, job, existing)
-        await _ensure_ripping(session, job)
+        _ensure_ripping(job)
+        # Always commit: a remux from the kept backup is already `remuxing`, so the status doesn't change, but
+        # the retry flags `_take_retry_arm` swapped must be saved, or rip-complete never fans the retried titles
+        # out and the stale `retry_armed` turns the disc's next insert into a retry.
+        await session.commit()
+        await session.refresh(job)
         return _rip_start_response(
             job,
             preset_id,
