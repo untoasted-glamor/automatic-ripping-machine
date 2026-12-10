@@ -232,9 +232,9 @@ over a network share). So the ripper reports a **preparing** phase instead:
 
 ### Rip from folder (`source_kind=folder`)
 
-> MakeMKV is pinned to 1.18.4 in the ripper image: 2.0.0's `makemkvcon`
-> segfaults on every unencrypted (decrypted-backup) Blu-ray, which is what ISO
-> and folder sources usually are. See
+> MakeMKV is pinned to 2.1.0 in the ripper image. 2.0.0's `makemkvcon`
+> segfaulted on every unencrypted (decrypted-backup) Blu-ray, which is what ISO
+> and folder sources usually are, so re-test one on every version raise. See
 > [MakeMKV-Ripper.md, failure modes](../../user/MakeMKV-Ripper.md#failure-modes).
 
 A disc folder is a directory with a `BDMV` (Blu-ray) or `VIDEO_TS` (DVD)

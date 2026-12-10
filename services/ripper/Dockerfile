@@ -38,14 +38,17 @@ RUN apt-get update \
 ARG MAKEMKV_MIRROR_URL=
 
 # Pinned MakeMKV release (empty = whatever makemkv.com lists as current).
-# Held at 1.18.4: MakeMKV 2.0.0's makemkvcon segfaults opening any
-# UNENCRYPTED Blu-ray (no AACS directory), i.e. every decrypted backup -
-# ISO or BDMV folder - while 1.18.4 reads the same disc fine. The crash is in
-# the closed makemkvcon binary, independent of key, keydb, distro/glibc and
-# Java (reproduced 2026-10-02; upstream thread: forum.makemkv.com t=42469).
-# Retail (encrypted) discs may be fine on 2.0.0. Re-test a decrypted backup
-# before raising this to a 2.0.x release.
-ARG MAKEMKV_VERSION=1.18.4
+# Linux MakeMKV is a beta with a hard-coded expiry (~60 days from release;
+# a key doesn't lift it): an expired makemkvcon refuses every scan with
+# MSG:5021 "application version is too old", and the ripper then reports
+# the disc as `data`. So the pin has to move with upstream releases.
+# 1.18.4 expired by 2026-12-09; raised to 2.1.0.
+# Watch for: MakeMKV 2.0.0's makemkvcon segfaulted opening any UNENCRYPTED
+# Blu-ray (no AACS directory), i.e. every decrypted backup - ISO or BDMV
+# folder - while 1.18.4 read the same disc fine (reproduced 2026-10-02;
+# forum.makemkv.com t=42469 and t=42565). Not yet known whether 2.1.0 fixes
+# it: re-test a decrypted backup on every raise.
+ARG MAKEMKV_VERSION=2.1.0
 
 COPY services/ripper/install/install_makemkv.sh /install_makemkv.sh
 RUN --mount=type=secret,id=makemkv_mirror_password \
@@ -138,6 +141,11 @@ RUN chmod +x /usr/local/bin/update_sdf.sh
 # first-boot SDF download (the runtime update_sdf.sh keeps it current).
 # Upstream first, then the optional internal mirror last — same order as the
 # runtime script, so the build rides out a makemkv.com outage.
+# Best effort, like update_sdf.sh: with no source answering, the image is
+# built without a baked SDF (no sentinel, so the runtime script tries again)
+# and MakeMKV fetches its own on first use. As of 2026-12-09 makemkv.com's
+# /svq/sdf.bin answers 404 and makemkv.info serves an expired, mismatched
+# certificate, so the build would otherwise fail outright.
 ARG MAKEMKV_MIRROR_URL=
 RUN --mount=type=secret,id=makemkv_mirror_password \
     set -eu; \
@@ -146,17 +154,21 @@ RUN --mount=type=secret,id=makemkv_mirror_password \
         MAKEMKV_MIRROR_PASSWORD="$(cat /run/secrets/makemkv_mirror_password)"; \
     fi; \
     sdf_mirror="$(mirror_url_for sdf.bin)"; \
+    sdf=/home/arm/.MakeMKV/sdf.bin; \
     for url in https://www.makemkv.com/svq/sdf.bin https://www.makemkv.info/svq/sdf.bin $sdf_mirror; do \
         set --; \
         if mirror_is_mirror_url "$url" && [ -n "${MAKEMKV_MIRROR_PASSWORD:-}" ]; then \
             set -- -H "X-SHARE-PASSWORD: ${MAKEMKV_MIRROR_PASSWORD}"; \
         fi; \
-        curl -fsSL --connect-timeout 15 --max-time 120 "$@" \
-            -o /home/arm/.MakeMKV/sdf.bin "$url" && break; \
-    done \
-    && test "$(stat -c %s /home/arm/.MakeMKV/sdf.bin)" -ge 262144 \
-    && touch /home/arm/.MakeMKV/.sdf_refreshed \
-    && chown -R 1000:1000 /home/arm/.MakeMKV
+        curl -fsSL --connect-timeout 15 --max-time 120 "$@" -o "$sdf" "$url" && break || true; \
+    done; \
+    if [ -f "$sdf" ] && [ "$(stat -c %s "$sdf")" -ge 262144 ]; then \
+        touch /home/arm/.MakeMKV/.sdf_refreshed; \
+    else \
+        rm -f "$sdf"; \
+        echo "WARNING: no MakeMKV SDF could be downloaded; building without a baked one"; \
+    fi; \
+    chown -R 1000:1000 /home/arm/.MakeMKV
 
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /usr/local/bin/
 
