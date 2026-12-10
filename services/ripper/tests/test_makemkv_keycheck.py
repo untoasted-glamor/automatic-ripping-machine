@@ -61,6 +61,13 @@ async def test_probe_clean_is_valid(fake_exec):
     assert state == MakemkvKeyState.VALID
 
 
+async def test_probe_5073_then_5021_is_the_expired_key(fake_exec):
+    fake_exec["proc"] = _FakeProc([b'MSG:5073,0,0,"key expired and removed"\n', b'MSG:5021,131332,1,"too old"\n'])
+    state, detail = await mk.probe_makemkv_key("T-oldbetakey")
+    assert state == MakemkvKeyState.UNREGISTERED_OR_EXPIRED
+    assert detail == mk.KEY_REMOVED_DETAIL
+
+
 async def test_probe_5021_is_binary_expired(fake_exec):
     fake_exec["proc"] = _FakeProc([b'MSG:5021,131332,1,"too old"\n'], returncode=253)
     state, _ = await mk.probe_makemkv_key("M-validkey")
@@ -106,6 +113,7 @@ class _KillCountingProc(_FakeProc):
 
 
 _EXPIRED_LINE = b'MSG:5021,131332,1,"too old"\n'
+_KEY_REMOVED_LINE = b'MSG:5073,0,0,"Your temporary key has expired and was removed"\n'
 _EVAL_LINE = b'MSG:5052,0,1,"eval expired"\n'
 
 
@@ -212,10 +220,11 @@ def test_probe_line_state_unrelated_line_is_none():
 @pytest.mark.parametrize(
     ("lines", "expected", "kills"),
     [
-        ([b'MSG:1005,0,1,"MakeMKV started"\n'], MakemkvKeyState.VALID, 0),
-        ([_EXPIRED_LINE], MakemkvKeyState.BINARY_EXPIRED, 1),
-        ([_EVAL_LINE], MakemkvKeyState.UNREGISTERED_OR_EXPIRED, 1),
-        ([_EXPIRED_LINE, _EVAL_LINE], MakemkvKeyState.BINARY_EXPIRED, 1),
+        ([b'MSG:1005,0,1,"MakeMKV started"\n'], (MakemkvKeyState.VALID, False), 0),
+        ([_EXPIRED_LINE], (MakemkvKeyState.BINARY_EXPIRED, False), 1),
+        ([_EVAL_LINE], (MakemkvKeyState.UNREGISTERED_OR_EXPIRED, False), 1),
+        ([_EXPIRED_LINE, _EVAL_LINE], (MakemkvKeyState.BINARY_EXPIRED, False), 1),
+        ([_KEY_REMOVED_LINE, _EXPIRED_LINE], (MakemkvKeyState.BINARY_EXPIRED, True), 1),
     ],
 )
 async def test_scan_probe_stdout_returns_state_and_kills_per_qualifying_line(lines, expected, kills):
@@ -266,3 +275,10 @@ def test_probe_outcome_unregistered_ignores_exit_code():
 
 def test_probe_outcome_state_without_detail_gives_none():
     assert mk._probe_outcome(MakemkvKeyState.FORMAT_INVALID, 0) == (MakemkvKeyState.FORMAT_INVALID, None)
+
+
+def test_probe_outcome_removed_key_wins_over_binary_expired():
+    assert mk._probe_outcome(MakemkvKeyState.BINARY_EXPIRED, 253, key_removed=True) == (
+        MakemkvKeyState.UNREGISTERED_OR_EXPIRED,
+        mk.KEY_REMOVED_DETAIL,
+    )

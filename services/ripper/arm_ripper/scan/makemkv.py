@@ -19,6 +19,16 @@ SCAN_TIMEOUT_SECONDS = 300.0
 # See docs/user/MakeMKV-Ripper.md § Failure modes.
 MAKEMKV_EXPIRED_PREFIX = b"MSG:5021,"
 
+# MakeMKV prints this when the key in its settings is a beta key past its
+# date: it removes the key, then refuses the run with MSG:5021, which on its
+# own reads as an expired binary. The next run, with no key, works.
+MAKEMKV_KEY_REMOVED_PREFIX = b"MSG:5073,"
+KEY_EXPIRED_MESSAGE = (
+    "makemkvcon refused: the MakeMKV key saved in Settings has expired and MakeMKV removed it "
+    "(MSG:5073, then MSG:5021). Clear the key in Settings to use the current free beta key, "
+    "or enter a current key, then retry."
+)
+
 
 class ScanError(Exception):
     pass
@@ -27,6 +37,22 @@ class ScanError(Exception):
 class MakemkvBinaryExpiredError(ScanError):
     """Distinct subtype so callers / operators can match this specifically
     and route to the upstream-blocked playbook instead of a generic retry."""
+
+
+class MakemkvKeyExpiredError(ScanError):
+    """MSG:5021 after MSG:5073: the key saved in Settings expired; the binary itself is fine."""
+
+
+def reports_key_removed(stdout: bytes) -> bool:
+    """Whether makemkvcon's robot output has MSG:5073 (it removed an expired key)."""
+    return any(line.startswith(MAKEMKV_KEY_REMOVED_PREFIX) for line in stdout.splitlines())
+
+
+def expiry_error(stdout: bytes, binary_message: str) -> ScanError:
+    """The error for a run MSG:5021 refused: the expired key when MSG:5073 came with it, else the expired binary."""
+    if reports_key_removed(stdout):
+        return MakemkvKeyExpiredError(KEY_EXPIRED_MESSAGE)
+    return MakemkvBinaryExpiredError(binary_message)
 
 
 _EMPTY_SCAN_MAX_MESSAGES = 15
@@ -176,16 +202,18 @@ async def _run_info(device_path: str) -> _InfoRun:
 def _raise_for_failure(run: _InfoRun) -> None:
     """Raise when the info run failed.
 
-    MakemkvBinaryExpiredError for an expired binary, else ScanError on a non-zero exit.
+    MakemkvKeyExpiredError for an expired key, MakemkvBinaryExpiredError for an expired binary, else ScanError on
+    a non-zero exit.
     """
     if run.expired:
-        raise MakemkvBinaryExpiredError(
+        raise expiry_error(
+            run.stdout,
             "makemkvcon refused: binary is past its hard-coded expiry "
             "(MSG:5021 'application version is too old'). MakeMKV beta "
             "binaries carry a 60-day kill-switch from release date that "
             "no registration key overrides; the only fix is rebuilding the "
             "ripper image after upstream ships a fresher tarball. See "
-            "docs/user/MakeMKV-Ripper.md § Failure modes."
+            "docs/user/MakeMKV-Ripper.md § Failure modes.",
         )
 
     if run.returncode != 0:
@@ -280,7 +308,7 @@ async def list_source_titles(source_url: str, *, minlength_seconds: int = 0) -> 
         raise ScanError(f"makemkvcon timed out after {SCAN_TIMEOUT_SECONDS}s") from None
     await proc.wait()
     if expired:
-        raise MakemkvBinaryExpiredError("makemkvcon refused: binary is past its hard-coded expiry (MSG:5021)")
+        raise expiry_error(stdout, "makemkvcon refused: binary is past its hard-coded expiry (MSG:5021)")
     lines = stdout.decode(errors="replace").splitlines()
     if proc.returncode != 0:
         detail = stderr.decode(errors="replace").strip() or summarize_empty_scan(lines)

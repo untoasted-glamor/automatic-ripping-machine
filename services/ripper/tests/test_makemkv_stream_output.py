@@ -347,6 +347,26 @@ async def test_apply_expiry_true_on_first_5021_false_once_expired_or_other_line(
     assert proc.kills == 1
 
 
+_KEY_REMOVED = 'MSG:5073,0,0,"Your temporary key has expired and was removed","%1","x"'
+
+
+async def test_apply_key_removal_records_5073_and_never_takes_the_line() -> None:
+    state = ParserState()
+    parser = _parser(state)
+    assert await parser._apply_key_removal("MSG:1005,0,0,hello") is False
+    assert state.key_removed is False
+    assert await parser._apply_key_removal(_KEY_REMOVED) is False
+    assert state.key_removed is True
+
+
+async def test_feed_5073_flags_the_key_and_still_logs_the_msg(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    state = ParserState()
+    await _parser(state).feed(_KEY_REMOVED)
+    assert state.key_removed is True
+    _assert_one(caplog, logging.INFO, f"makemkvcon: {_KEY_REMOVED}")
+
+
 async def test_apply_progress_true_for_prgv_false_otherwise() -> None:
     parser = _parser(ParserState())
     assert await parser._apply_progress(PRGV.decode()) is True

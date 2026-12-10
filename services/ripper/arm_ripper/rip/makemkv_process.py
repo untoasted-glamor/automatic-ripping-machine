@@ -7,6 +7,7 @@ import asyncio
 
 from arm_ripper.rip.makemkv_stream import ParserState, RipCallbacks, stream_output
 from arm_ripper.rip.subprocess_cleanup import kill_if_running
+from arm_ripper.scan.makemkv import KEY_EXPIRED_MESSAGE
 
 RIP_TIMEOUT_SECONDS = 6 * 60 * 60  # 6 hours: worst-case BD
 # The error a rip reports when its caller set `stop` (the drive dropped off the
@@ -53,9 +54,11 @@ async def _wait_for_exit(proc: asyncio.subprocess.Process, stop: asyncio.Event |
 
 
 async def _exit_error(proc: asyncio.subprocess.Process, state: ParserState) -> str | None:
-    """The error text for a makemkvcon run that wasn't stopped: the expired-binary refusal, or the end of stderr on a
-    non-zero exit; None for a clean exit.
+    """The error text for a makemkvcon run that wasn't stopped: the expired-key or expired-binary refusal, or the end
+    of stderr on a non-zero exit; None for a clean exit.
     """
+    if state.binary_expired and state.key_removed:
+        return compose_error(KEY_EXPIRED_MESSAGE, state.diagnostics)
     if state.binary_expired:
         return compose_error(
             "makemkvcon refused: binary is past its hard-coded expiry "

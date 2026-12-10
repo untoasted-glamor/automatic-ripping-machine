@@ -295,3 +295,75 @@ async def test_read_info_stderr_returns_joined_bytes() -> None:
     proc = _KillCountingProc(_Stream(b""), stderr=b"err one\nerr two\n")
 
     assert await _read_info_stderr(proc) == b"err one\nerr two\n"  # type: ignore[arg-type]
+
+
+_KEY_REMOVED = b'MSG:5073,0,0,"Your temporary key has expired and was removed"\n'
+_TOO_OLD = b'MSG:5021,131332,1,"This application version is too old"\n'
+
+
+def test_reports_key_removed_only_on_a_5073_line() -> None:
+    assert makemkv_mod.reports_key_removed(b"MSG:1005,x\n" + _KEY_REMOVED) is True
+    assert makemkv_mod.reports_key_removed(b"MSG:1005,x\n" + _TOO_OLD) is False
+
+
+def test_expiry_error_names_the_key_when_5073_came_with_5021() -> None:
+    error = makemkv_mod.expiry_error(_KEY_REMOVED + _TOO_OLD, "binary text")
+
+    assert isinstance(error, makemkv_mod.MakemkvKeyExpiredError)
+    assert str(error) == makemkv_mod.KEY_EXPIRED_MESSAGE
+
+
+def test_expiry_error_is_the_binary_without_5073() -> None:
+    error = makemkv_mod.expiry_error(_TOO_OLD, "binary text")
+
+    assert isinstance(error, MakemkvBinaryExpiredError)
+    assert str(error) == "binary text"
+
+
+def test_raise_for_failure_expired_key_names_the_key() -> None:
+    run = _InfoRun(stdout=_KEY_REMOVED + _TOO_OLD, stderr=b"", expired=True, returncode=253)
+
+    with pytest.raises(makemkv_mod.MakemkvKeyExpiredError, match="key saved in Settings has expired"):
+        _raise_for_failure(run)
+
+
+async def test_list_source_titles_expired_key_names_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _spawn(monkeypatch, _Proc(_Stream(_KEY_REMOVED + _TOO_OLD)))
+
+    with pytest.raises(makemkv_mod.MakemkvKeyExpiredError):
+        await makemkv_mod.list_source_titles("file:/raw/job/.backup/disc/BDMV")
+
+
+async def test_list_source_titles_expired_binary_keeps_its_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    _spawn(monkeypatch, _Proc(_Stream(_TOO_OLD)))
+
+    with pytest.raises(MakemkvBinaryExpiredError, match="binary is past its hard-coded expiry"):
+        await makemkv_mod.list_source_titles("file:/raw/job/.backup/disc/BDMV")
+
+
+async def test_list_source_titles_binary_missing_raises_scan_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _boom(*_a: Any, **_kw: Any) -> None:
+        raise FileNotFoundError("makemkvcon")
+
+    monkeypatch.setattr(makemkv_mod.asyncio, "create_subprocess_exec", _boom)
+
+    with pytest.raises(ScanError, match="makemkvcon binary not found on PATH"):
+        await makemkv_mod.list_source_titles("file:/raw/job/.backup/disc/BDMV")
+
+
+async def test_list_source_titles_timeout_kills_and_reaps(monkeypatch: pytest.MonkeyPatch) -> None:
+    proc = _Proc(_HangingStream())
+    _spawn(monkeypatch, proc)
+    monkeypatch.setattr(makemkv_mod, "SCAN_TIMEOUT_SECONDS", 0.05)
+
+    with pytest.raises(ScanError, match="timed out") as excinfo:
+        await makemkv_mod.list_source_titles("file:/raw/job/.backup/disc/BDMV")
+
+    assert (proc.killed, proc.waited, excinfo.value.__cause__) == (True, True, None)
+
+
+async def test_list_source_titles_with_no_titles_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    _spawn(monkeypatch, _Proc(_Stream(b'MSG:1005,0,1,"MakeMKV started"\n')))
+
+    with pytest.raises(ScanError, match="listed no titles"):
+        await makemkv_mod.list_source_titles("file:/raw/job/.backup/disc/BDMV")

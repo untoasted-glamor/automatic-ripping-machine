@@ -85,6 +85,9 @@ class ParserState:
     # this is seen so a 6-hour RIP_TIMEOUT_SECONDS doesn't run out.
     # See docs/user/MakeMKV-Ripper.md § Failure modes.
     binary_expired: bool = False
+    # Set on MSG:5073: MakeMKV removed an expired key from its settings. A
+    # MSG:5021 in the same run then means that key, not the binary.
+    key_removed: bool = False
     # `backup` mode (fork): the disc files a MSG:5003 named (`/BDMV/STREAM/00031.m2ts`),
     # which MakeMKV gave up on and left out of the copy, and the hash-check
     # failure count MSG:5079 reports at the end (ledger T44).
@@ -157,6 +160,7 @@ class _LineParser:
             self._apply_save_position,
             self._apply_title_line,
             self._apply_milestone,
+            self._apply_key_removal,
             self._apply_msg,
         ):
             if await apply(line):
@@ -255,6 +259,12 @@ class _LineParser:
                 self._state.save_phase_started = True
             logger.info("makemkvcon milestone: %s", prgt.group(3))
             return True
+        return False
+
+    async def _apply_key_removal(self, line: str) -> bool:
+        """MSG:5073 (MakeMKV removed an expired key): record it. Never takes the line, so the MSG handler logs it."""
+        if line.startswith("MSG:5073,"):
+            self._state.key_removed = True
         return False
 
     async def _apply_msg(self, line: str) -> bool:

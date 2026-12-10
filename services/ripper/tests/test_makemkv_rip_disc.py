@@ -1004,6 +1004,17 @@ async def test_exit_error_binary_expired_wins_over_a_nonzero_exit():
     assert "boom" not in error
 
 
+async def test_exit_error_expired_key_names_the_key():
+    state = makemkv_stream.ParserState()
+    state.binary_expired = True
+    state.key_removed = True
+    state.diagnostics.append("diag line")
+    error = await makemkv_process._exit_error(_exited_proc(253, b"boom"), state)
+    assert error is not None
+    assert error.startswith("makemkvcon refused: the MakeMKV key saved in Settings has expired")
+    assert error.endswith(": diag line")
+
+
 async def test_exit_error_clean_exit_is_none():
     assert await makemkv_process._exit_error(_exited_proc(0, b"ignored"), makemkv_stream.ParserState()) is None
 

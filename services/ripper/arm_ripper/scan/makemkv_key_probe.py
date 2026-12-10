@@ -7,7 +7,7 @@ import asyncio
 import re
 
 from arm_common import MakemkvKeyState
-from arm_ripper.scan.makemkv import MAKEMKV_EXPIRED_PREFIX
+from arm_ripper.scan.makemkv import MAKEMKV_EXPIRED_PREFIX, MAKEMKV_KEY_REMOVED_PREFIX
 
 _MAKEMKV_EVAL_PREFIXES = (b"MSG:5052,", b"MSG:5055,")
 _MAKEMKV_SERIAL_RE = re.compile(r"^[A-Z]-.+$")
@@ -19,6 +19,7 @@ _PROBE_DETAILS: dict[MakemkvKeyState, str] = {
     ),
     MakemkvKeyState.UNREGISTERED_OR_EXPIRED: "no valid makemkv key in effect (MSG:5052/5055)",
 }
+KEY_REMOVED_DETAIL = "the configured makemkv key has expired and makemkvcon removed it (MSG:5073)"
 
 
 def _is_malformed_key(key: str | None) -> bool:
@@ -37,16 +38,19 @@ def _probe_line_state(raw: bytes, state: MakemkvKeyState) -> MakemkvKeyState | N
     return None
 
 
-async def _scan_probe_stdout(proc: asyncio.subprocess.Process) -> MakemkvKeyState:
-    """Read the probe's stdout to EOF and return the key state it reports, killing makemkvcon on every key message."""
+async def _scan_probe_stdout(proc: asyncio.subprocess.Process) -> tuple[MakemkvKeyState, bool]:
+    """Read the probe's stdout to EOF and return the key state it reports, killing makemkvcon on every key message,
+    and whether makemkvcon removed an expired key (MSG:5073)."""
     assert proc.stdout is not None
     state = MakemkvKeyState.VALID
+    key_removed = False
     async for raw in proc.stdout:
+        key_removed = key_removed or raw.startswith(MAKEMKV_KEY_REMOVED_PREFIX)
         line_state = _probe_line_state(raw, state)
         if line_state is not None:
             state = line_state
             proc.kill()
-    return state
+    return state, key_removed
 
 
 async def _discard_stderr(proc: asyncio.subprocess.Process) -> None:
@@ -56,8 +60,13 @@ async def _discard_stderr(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
-def _probe_outcome(state: MakemkvKeyState, returncode: int | None) -> tuple[MakemkvKeyState, str | None]:
-    """The probe's result from the state stdout reported and makemkvcon's exit code."""
+def _probe_outcome(
+    state: MakemkvKeyState, returncode: int | None, *, key_removed: bool = False
+) -> tuple[MakemkvKeyState, str | None]:
+    """The probe's result from the state stdout reported and makemkvcon's exit code. A removed expired key (MSG:5073)
+    wins over the MSG:5021 MakeMKV prints after it: the key is the cause, not the binary."""
+    if key_removed:
+        return MakemkvKeyState.UNREGISTERED_OR_EXPIRED, KEY_REMOVED_DETAIL
     if state == MakemkvKeyState.VALID and returncode not in (0, None):
         return MakemkvKeyState.PROBE_FAILED, f"makemkvcon exited {returncode} with no key message"
     return state, _PROBE_DETAILS.get(state)
@@ -81,7 +90,7 @@ async def probe_makemkv_key(key: str | None) -> tuple[MakemkvKeyState, str | Non
         return MakemkvKeyState.PROBE_FAILED, f"could not start makemkvcon: {exc}"
 
     try:
-        state, _ = await asyncio.wait_for(
+        (state, key_removed), _ = await asyncio.wait_for(
             asyncio.gather(_scan_probe_stdout(proc), _discard_stderr(proc)), timeout=PROBE_TIMEOUT_SECONDS
         )
     except asyncio.TimeoutError:
@@ -91,4 +100,4 @@ async def probe_makemkv_key(key: str | None) -> tuple[MakemkvKeyState, str | Non
 
     await proc.wait()
 
-    return _probe_outcome(state, proc.returncode)
+    return _probe_outcome(state, proc.returncode, key_removed=key_removed)
