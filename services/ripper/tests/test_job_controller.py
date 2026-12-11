@@ -224,6 +224,49 @@ async def test_awaiting_polls_until_resolved_then_rips(stub_scan, stub_eject):
     assert client.rip_complete_calls == ["job_test"]
 
 
+class _BackupDecidingClient(FakeClient):
+    """rip-complete deletes the job's disc backup when told to, as the backend does once no ticked title needs it."""
+
+    def __init__(self, backup: Path, *, deletes: bool) -> None:
+        super().__init__()
+        self._backup = backup
+        self._deletes = deletes
+
+    async def rip_complete(self, job_id: str) -> JobView:
+        if self._deletes:
+            self._backup.rmdir()
+        return await super().rip_complete(job_id)
+
+
+@pytest.mark.parametrize(
+    ("had_backup", "deletes", "logged"),
+    [
+        (True, False, "keeping the disc backup"),
+        (True, True, "the disc backup"),
+        (False, False, None),
+    ],
+    ids=["kept", "removed", "none"],
+)
+async def test_the_ripper_logs_what_the_backend_did_with_the_backup(
+    tmp_path, caplog, stub_scan, stub_eject, had_backup, deletes, logged
+):
+    backup = tmp_path / "job_test" / ".backup"
+    if had_backup:
+        backup.mkdir(parents=True)
+    client = _BackupDecidingClient(backup, deletes=deletes)
+    client.identify_responses.append(_job(JobStatus.IDENTIFIED, title="Test Movie"))
+    caplog.set_level(logging.INFO, logger="arm_ripper.job_controller")
+
+    await asyncio.wait_for(JobController(client, "drv_test").handle_disc_inserted("/dev/sr0"), timeout=2.0)
+
+    lines = [r.getMessage() for r in caplog.records if "disc backup" in r.getMessage()]
+    if logged is None:
+        assert lines == []
+    else:
+        (line,) = lines
+        assert logged in line and line.endswith("was removed") is deletes
+
+
 async def test_drive_vanishing_mid_scan_is_abandoned_cleanly(monkeypatch, caplog):
     """Power-off mid-scan raises OSError(ENXIO, …) from scan_disc. The pipeline
     must not propagate it — the poll loop's absence handling owns recovery —

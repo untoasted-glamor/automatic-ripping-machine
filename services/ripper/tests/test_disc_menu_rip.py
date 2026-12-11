@@ -108,8 +108,8 @@ async def test_a_ticked_menu_sends_a_full_selection_through_one_backup(monkeypat
     assert call.dest == out / "menu"
     assert call.mkv_before == 0 and call.lost == ()
     assert sink.events == ["start", "finish"] and sink.outcome == _DONE
-    # Every title remuxed and the menu copied: the backup goes.
-    assert not (out / SELECTION_BACKUP_DIRNAME).exists()
+    # Every title remuxed and the menu copied: the backup is the backend's to delete at rip-complete.
+    assert (out / SELECTION_BACKUP_DIRNAME / ".complete").is_file()
 
 
 async def test_with_full_selection_backups_on_the_menu_changes_nothing(monkeypatch, tmp_path):
@@ -203,14 +203,14 @@ async def test_unnamed_damage_on_a_menu_only_backup_falls_back_to_mkv_all(monkey
 
 
 @pytest.mark.parametrize(
-    ("outcome", "kept"),
+    "outcome",
     [
-        (menu_extract.failed("menu files lost or unreadable: BDMV/STREAM/00046.m2ts"), True),
-        (menu_extract.skipped(menu_extract.JAVA_MENU), False),
+        menu_extract.failed("menu files lost or unreadable: BDMV/STREAM/00046.m2ts"),
+        menu_extract.skipped(menu_extract.JAVA_MENU),
     ],
-    ids=["failed-keeps-it", "skipped-doesnt"],
+    ids=["failed", "skipped"],
 )
-async def test_a_failed_menu_keeps_the_backup_and_a_skipped_one_doesnt(monkeypatch, tmp_path, outcome, kept):
+async def test_the_menu_outcome_leaves_the_backup_to_the_backend(monkeypatch, tmp_path, outcome):
     fake, scan = await _bd_job(monkeypatch, tmp_path)
     _fake_extract(monkeypatch, fake, outcome)
     sink = _Sink()
@@ -219,7 +219,7 @@ async def test_a_failed_menu_keeps_the_backup_and_a_skipped_one_doesnt(monkeypat
     await _rip_tracks(_rip_start_tracks(scan), out, scan_titles=scan.titles, menu=sink)
 
     assert sink.outcome == outcome
-    assert (out / SELECTION_BACKUP_DIRNAME / ".complete").is_file() is kept
+    assert (out / SELECTION_BACKUP_DIRNAME / ".complete").is_file()
 
 
 async def test_a_menu_alone_comes_out_of_the_kept_backup_with_no_drive_read(monkeypatch, tmp_path):
@@ -246,7 +246,7 @@ async def test_a_menu_alone_comes_out_of_the_kept_backup_with_no_drive_read(monk
     (call,) = calls
     assert call.source == out / SELECTION_BACKUP_DIRNAME / "disc" and call.dest == out / "menu"
     assert sink.outcome == _DONE
-    assert not (out / SELECTION_BACKUP_DIRNAME).exists()
+    assert (out / SELECTION_BACKUP_DIRNAME / ".complete").is_file()
 
 
 async def test_a_menu_alone_with_no_kept_backup_reads_the_disc_for_it(monkeypatch, tmp_path):
@@ -266,7 +266,7 @@ async def test_a_menu_alone_with_no_kept_backup_reads_the_disc_for_it(monkeypatc
     assert len(calls) == 1 and sink.outcome == _DONE
     # With no title to credit, the backup's progress bar is the menu's.
     assert progress == [] and sink.progress_seen and sink.progress_seen[-1] > 0.99
-    assert not (out / SELECTION_BACKUP_DIRNAME).exists()
+    assert (out / SELECTION_BACKUP_DIRNAME / ".complete").is_file()
 
 
 async def test_a_backup_the_drive_dropped_under_leaves_the_menu_for_the_resume(monkeypatch, tmp_path):

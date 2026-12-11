@@ -1646,7 +1646,8 @@ async def test_a_preset_that_keeps_one_title_gets_that_titles_file(monkeypatch, 
     """The `_tNN` bug outside the review gate: a preset kept one title (the
     longest, as MAIN_FEATURE does), so it is the only Track. That title alone
     is ripped (backup-then-remux, S7), and the track gets its own title's
-    file, not `_t00`; the drive is read once and no scratch is left."""
+    file, not `_t00`; the drive is read once and no scratch is left (a drive's
+    backup stays for the backend to delete at rip-complete)."""
     fake, device = _install_sources(monkeypatch, tmp_path, source)
     scan = await _scan(monkeypatch, device)
     fake.invocations.clear()
@@ -1658,7 +1659,8 @@ async def test_a_preset_that_keeps_one_title_gets_that_titles_file(monkeypatch, 
     reports, _ = await _rip_tracks(tracks, out, disc_type=scan.disc_type, device=device, scan_titles=scan.titles)
 
     _assert_own_titles(reports, tracks, scan, out)
-    assert [p.name for p in out.iterdir()] == [reports[tracks[0].id][0].output_path.name]
+    backup = [".backup"] if source == "bd-drive" else []
+    assert sorted(p.name for p in out.iterdir()) == sorted([reports[tracks[0].id][0].output_path.name, *backup])
     assert len(fake.drive_reads) == (1 if source == "bd-drive" else 0)
 
 
@@ -2159,7 +2161,7 @@ async def test_backup_full_selections_sends_a_full_drive_selection_down_the_back
 
     _assert_own_titles(reports, tracks, scan, out)
     assert [inv.command for inv in fake.drive_reads] == ["backup"]
-    assert not (out / ".backup").exists()
+    assert (out / ".backup" / ".complete").is_file()
 
     fake, iso = _install_sources(monkeypatch, tmp_path, "dvd-iso")
     iso_scan = await _scan(monkeypatch, iso)
@@ -2820,9 +2822,9 @@ async def test_a_remux_from_a_kept_backup_checks_room_for_its_titles(monkeypatch
     assert (job / ".backup" / ".complete").is_file()
 
 
-async def test_the_backup_goes_once_no_title_is_left_out_or_failed(monkeypatch, tmp_path):
+async def test_a_retry_that_rips_the_last_titles_leaves_the_backup_to_the_backend(monkeypatch, tmp_path):
     """A retry that rips the last titles left out (kept since the rip) from the
-    kept backup removes it; nothing is left to rip from it."""
+    kept backup leaves it in place: the backend deletes it at rip-complete."""
     fake, scan = await _bd_job(monkeypatch, tmp_path)
     job = tmp_path / "job"
     tracks = _exclude(_rip_start_tracks(scan), 7)
@@ -2842,7 +2844,7 @@ async def test_the_backup_goes_once_no_title_is_left_out_or_failed(monkeypatch, 
 
     assert started == ["trk_7"] and _results(second)["trk_7"].ok
     assert fake.drive_reads == []
-    assert not (job / ".backup").exists()
+    assert (job / ".backup" / ".complete").is_file()
 
 
 # --- _on_title_done early exits ----------------------------------------------

@@ -476,8 +476,12 @@ class DiscRip:
             await self._backend.rip_parked(job_id)
             logger.info("rip-parked job_id=%s: backed up; its titles wait to be chosen", job_id)
             return
+        backup_dir = self._output_dir / SELECTION_BACKUP_DIRNAME
+        had_backup = backup_dir.is_dir()
         completed = await self._backend.rip_complete(job_id)
         logger.info("rip-complete job_id=%s status=%s", job_id, completed.status.value)
+        if had_backup:
+            _log_backup_outcome(backup_dir)
 
         if self._run.drive_released:
             # Ejected after the backup (or never read, for a remux); the tray
@@ -487,6 +491,14 @@ class DiscRip:
         # the rip (USB replug); the path captured at rip start is a hint only.
         await self._ejector.eject(self._device.current or self._start_path)
         await asyncio.sleep(EJECT_GRACE_SECONDS)
+
+
+def _log_backup_outcome(backup_dir: Path) -> None:
+    """After rip-complete: say what the backend, which decides (`backup_hold`), did with the disc backup."""
+    if backup_dir.is_dir():
+        logger.info("keeping the disc backup %s: a title ticked for this disc hasn't ripped yet", backup_dir)
+    else:
+        logger.info("every ticked title ripped; the disc backup %s was removed", backup_dir)
 
 
 def _remove_partial_outputs(output_dir: Path, kept: set[Path]) -> None:

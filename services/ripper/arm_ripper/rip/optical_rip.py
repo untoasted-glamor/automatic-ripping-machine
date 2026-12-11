@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Protocol
 
 from arm_common import DiscType
-from arm_common.enums import TrackStatus
 from arm_common.schemas import ScanTitle, TrackView
 
 from arm_ripper import extraction_routes
@@ -45,10 +44,10 @@ logger = logging.getLogger("arm_ripper.rip.dispatcher")
 # Backup-then-remux scratch space (track-select plan D1), inside the job's raw
 # folder so job delete, abandon and the boot probe's wipe remove it with
 # everything else. Never upstream's `backup/` (a FOLDER preset's finished
-# output). `.remux/<index>/` is removed after each run; `.backup/` once every
-# title with a track is remuxed. While one failed or was left out it stays,
-# so it can be ripped later with no disc, until the job or the backup is
-# deleted.
+# output). `.remux/<index>/` is removed after each run. `.backup/` is the
+# backend's to delete at rip-complete (`backup_hold`): it stays until every
+# title ever ticked has ripped, so the rest can be ripped later with no disc.
+# Only a damaged backup goes here, so a retry reads the disc again.
 SELECTION_BACKUP_DIRNAME = ".backup"
 REMUX_DIRNAME = ".remux"
 # Written into `.backup/` once a backup finished; holds the URL that reads it
@@ -77,16 +76,12 @@ class MenuSink(Protocol):
 
 
 class _MenuRun:
-    """One rip's view of the menu: starts it once, finishes it once, and keeps the outcome for the backup rule."""
+    """One rip's view of the menu: starts it once and finishes it once."""
 
     def __init__(self, sink: MenuSink) -> None:
         self._sink = sink
         self._started = False
         self.outcome: MenuOutcome | None = None
-
-    @property
-    def failed(self) -> bool:
-        return self.outcome is not None and self.outcome.status == TrackStatus.FAILED
 
     async def start(self) -> None:
         if not self._started:
@@ -588,9 +583,6 @@ async def rip_optical(
             output_dir=output_dir,
             backup_dir=backup_dir,
             on_backup_done=on_backup_done,
-            # A title left out (not one a retry already has) can be kept and
-            # ripped later from the backup, so the backup stays for it.
-            left_out=[idx for idx in excluded if track_by_index[idx].status != TrackStatus.DONE],
             on_track_start=on_track_start,
             on_track_done=on_track_done,
             on_track_progress=on_track_progress,
@@ -765,7 +757,6 @@ async def _rip_kept_titles(
     output_dir: Path,
     backup_dir: Path,
     on_backup_done: OnBackupDone | None = None,
-    left_out: Sequence[int] = (),
     on_track_start: OnTrackStart,
     on_track_done: OnTrackDone,
     on_track_progress: OnTrackProgress | None,
@@ -816,10 +807,10 @@ async def _rip_kept_titles(
     deleted; one remux failure, or a title not found in the source, fails
     only that track. Kept tracks below the rip's minimum are FAILED "below
     minlength", as on the `mkv all` path. A backup the drive dropped under
-    leaves the menu unfinished, for the resume. `.remux/` goes at the end,
-    and `.backup/` too once every title it was read for is remuxed, none is
-    `left_out` and the menu didn't fail; otherwise the backup stays, so the
-    rest can be ripped later (POST /api/jobs/{id}/retry-failed) with no disc.
+    leaves the menu unfinished, for the resume. `.remux/` goes at the end.
+    A finished `.backup/` stays: the backend deletes it at rip-complete once
+    no title ever ticked still needs it, so the rest can be ripped later
+    (POST /api/jobs/{id}/retry-failed) with no disc.
     `park` (stop 2, fork only): back the disc up and stop. After a complete
     backup and the menu copy, nothing is remuxed and the backup stays; the
     titles are chosen and remuxed from it later. A failed backup, or no room,
@@ -830,16 +821,14 @@ async def _rip_kept_titles(
     """
     scan_by_index = {t.index: t for t in scan_titles}
     pending = {idx: t for idx, t in kept.items() if t.id not in skip_track_ids}
-    started: set[int] = set()
     if menu is not None:
         assert menu_dir is not None
     else:
         menu_only = False
 
     async def start(idx: int) -> None:
-        if idx not in started:
-            started.add(idx)
-            await on_track_start(pending[idx])
+        # Once per title: a title fails before its remux starts, or after it with no second start.
+        await on_track_start(pending[idx])
 
     async def fail(idx: int, error: str) -> None:
         await start(idx)
@@ -1020,8 +1009,6 @@ async def _rip_kept_titles(
         logger.info("disc backed up; its titles wait to be chosen before any remux (%d kept so far)", len(to_rip))
         return _Pass.PARKED
 
-    # Kept titles that weren't remuxed; a retry could remux them from the backup.
-    failed: list[int] = []
     if to_rip:
         await _remux_titles(
             to_rip=to_rip,
@@ -1034,27 +1021,12 @@ async def _rip_kept_titles(
             report=report,
             start=start,
             fail=fail,
-            failed=failed,
             on_track_done=on_track_done,
         )
 
-    if file_source:
-        return _Pass.DONE
     if damaged:
         shutil.rmtree(backup_dir, ignore_errors=True)
         logger.info("removed the damaged disc backup %s; a retry reads the disc again", backup_dir)
-    elif failed or left_out or (menu is not None and menu.failed):
-        logger.info(
-            "keeping the disc backup %s: %s can be ripped from it later",
-            backup_dir,
-            ", ".join(
-                ([f"titles {sorted({*failed, *left_out})}"] if failed or left_out else [])
-                + (["the disc menu"] if menu is not None and menu.failed else [])
-            ),
-        )
-    else:
-        shutil.rmtree(backup_dir, ignore_errors=True)
-        logger.info("every title remuxed; removed the disc backup %s", backup_dir)
     return _Pass.DONE
 
 
@@ -1070,17 +1042,14 @@ async def _remux_titles(
     report: Callable[..., Awaitable[None]],
     start: Callable[[int], Awaitable[None]],
     fail: Callable[[int, str], Awaitable[None]],
-    failed: list[int],
     on_track_done: OnTrackDone,
 ) -> None:
-    """Steps 3 and 4 of `_rip_kept_titles`: find each kept title in the source and remux it. The titles that
-    weren't remuxed are appended to `failed`."""
+    """Steps 3 and 4 of `_rip_kept_titles`: find each kept title in the source and remux it."""
     try:
         source_titles = await list_source_titles(source_url, minlength_seconds=REMUX_MIN_LENGTH_SECONDS)
     except ScanError as exc:
         logger.warning("could not list the titles of %s: %s", source_url, exc)
         for idx in to_rip:
-            failed.append(idx)
             await fail(idx, f"could not list the titles of {source_name}: {exc}")
         return
     source_id = match_titles([scan_by_index[idx] for idx in to_rip], source_titles)
@@ -1099,7 +1068,6 @@ async def _remux_titles(
         for n, (idx, weight) in enumerate(zip(to_rip, weights, strict=True), start=1):
             track = pending[idx]
             if idx not in source_id:
-                failed.append(idx)
                 await fail(idx, f"could not map title {idx} to {source_name}")
                 done_weight += weight
                 continue
@@ -1119,7 +1087,6 @@ async def _remux_titles(
             )
             done_weight += weight
             if not result.ok or result.output_path is None:
-                failed.append(idx)
                 logger.warning("remux of title %d failed: %s", idx, result.error)
                 await on_track_done(track, result)
                 continue

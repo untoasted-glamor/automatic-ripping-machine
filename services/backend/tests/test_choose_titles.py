@@ -1,6 +1,6 @@
 """Stop 2 (fork only): a DVD/BD from a drive is backed up whole, parks at `awaiting_titles` (`rip-parked`), opens once
 its menu preview has ended (the default ticks applied), starts like stop 1 (`stop_may_start`) through retry-failed's
-path, and its backup goes at rip-complete once no title failed.
+path. Whether its backup stays after the remux is `test_backup_hold`.
 """
 
 from __future__ import annotations
@@ -15,11 +15,9 @@ os.environ.setdefault("ARM_SERVICE_TOKEN", "tok-service")
 
 import pytest  # noqa: E402
 
-import arm_backend.choose_titles as choose_module  # noqa: E402
 import arm_backend.raw_backup as raw_backup_module  # noqa: E402
 from arm_backend.choose_titles import (  # noqa: E402
     default_ticks,
-    delete_parked_backup,
     parks_after_backup,
     redoes_first_pass,
     sweep_choose_titles,
@@ -457,59 +455,6 @@ def test_rip_parked_refuses_a_job_that_isnt_ripping() -> None:
     db = _db(job=_job(JobStatus.RIPPED))
     r = _ripper(db, _Hub()).post(f"/api/ripper/jobs/{JOB_ID}/rip-parked", headers=_SERVICE_AUTH)
     assert r.status_code == 409
-
-
-# --- the backup after the remux --------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("parked", "failed", "deleted"),
-    [(True, None, True), (True, "trk_1", False), (True, "trk_menu", False), (False, None, False)],
-    ids=["clean", "title-failed", "menu-failed", "not-parked"],
-)
-async def test_the_backup_goes_once_no_kept_track_failed(
-    raw_root: Path, parked: bool, failed: str | None, deleted: bool
-) -> None:
-    _backup(raw_root, complete=True)
-    job = _job(JobStatus.RIPPED, metadata_json={"flags": {"parked": parked}})
-    tracks = [_title(1, status=TrackStatus.DONE), _title(2, excluded=True), _menu()]
-    for track in tracks:
-        if track.id == failed:
-            track.status = TrackStatus.FAILED
-
-    await delete_parked_backup(job, tracks)
-
-    assert (raw_root / JOB_ID / ".backup").exists() is not deleted
-
-
-async def test_a_backup_that_cant_be_deleted_is_logged(
-    raw_root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    def boom(_job_id: str) -> bool:
-        raise OSError("read-only")
-
-    monkeypatch.setattr(choose_module, "delete_backup", boom)
-
-    await delete_parked_backup(_job(JobStatus.RIPPED), [_title(1, status=TrackStatus.DONE)])
-
-    assert "could not delete the disc backup" in caplog.text
-
-
-def test_rip_complete_of_a_parked_job_deletes_its_backup(raw_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import arm_backend.routers.ripper as ripper_router
-
-    _backup(raw_root, complete=True)
-    db = _db(job=_job(JobStatus.REMUXING), tracks=[_title(1, status=TrackStatus.DONE), _title(2, excluded=True)])
-
-    async def no_after_rip(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(ripper_router, "after_rip", no_after_rip)
-    r = _ripper(db, _Hub()).post(f"/api/ripper/jobs/{JOB_ID}/rip-complete", json={}, headers=_SERVICE_AUTH)
-
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == "ripped"
-    assert not (raw_root / JOB_ID / ".backup").exists()
 
 
 # --- rip-start tells the ripper to park ------------------------------------------------------

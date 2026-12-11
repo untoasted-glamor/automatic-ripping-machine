@@ -8,7 +8,6 @@ from sqlmodel import col, select
 
 from arm_backend import iso_prepare
 from arm_backend.choose_titles import (
-    delete_parked_backup,
     drive_of,
     mark_parked,
     parks_after_backup,
@@ -20,6 +19,7 @@ from arm_backend.auth import (
     require_service_token,
 )
 from arm_backend.auto_session import fan_out_retried_tracks
+from arm_backend.backup_hold import settle_backup
 from arm_backend.session_drain import after_rip, cancel_parked_applications
 from arm_backend.crash_recovery import reset_job_for_recovery
 from arm_backend.db import get_session
@@ -1187,7 +1187,7 @@ async def rip_complete(
         job.metadata_json = with_flags(job.metadata_json, retrying=False)
     job.ripped_at = datetime.now(timezone.utc)
     await session.commit()
-    await delete_parked_backup(job, all_tracks)
+    await settle_backup(job, all_tracks)
     await session.refresh(job)
     logger.info(
         "rip-complete job_id=%s status=%s done=%d failed=%d total=%d skipped=%d",

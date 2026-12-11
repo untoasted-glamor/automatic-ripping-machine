@@ -17,13 +17,11 @@ from the backup once they're chosen.
   stop 1 uses), through the same path as `POST /api/jobs/{id}/retry-failed`
   (`start_from_backup`): the ticked titles are remuxed from the backup.
 
-At rip-complete the backend deletes the backup of a parked job once no kept
-title is failed (`delete_parked_backup`): it is kept only for a retry.
+At rip-complete the backend decides whether the backup stays (`backup_hold`).
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -34,7 +32,6 @@ from sqlmodel import col, select
 
 from arm_backend.disc_menus.preview_tasks import preview_settled
 from arm_backend.disc_menus.proposals import scan_titles, title_clips
-from arm_backend.raw_backup import delete_backup
 from arm_backend.rip_retry import RetryRefused, arm_retry, check_retryable, has_complete_backup, remaining_tracks
 from arm_backend.constants import CONFIG_SINGLETON_ID
 from arm_backend.ws import WSHub
@@ -43,7 +40,7 @@ from arm_common.enums import MenuProposalStatus
 from arm_common.models import Track
 from arm_common.models.menu_proposal import MenuProposal
 from arm_common.review_gate import stop_may_start
-from arm_common.schemas.job_metadata import flag_is_set, with_flags
+from arm_common.schemas.job_metadata import with_flags
 from arm_common.tracks import titles
 
 logger = logging.getLogger("arm_backend.choose_titles")
@@ -204,20 +201,6 @@ async def sweep_choose_titles(db: AsyncSession, hub: WSHub) -> int:
         if cfg is not None and stop_may_start(cfg, job, now) and await start_from_backup(db, job, hub):
             touched += 1
     return touched
-
-
-async def delete_parked_backup(job: Job, tracks: Sequence[Track]) -> None:
-    """At rip-complete: a parked job's backup goes once no kept track (title or menu) is failed (owner decision 5).
-    A failed one keeps it, so retry-failed needs no disc."""
-    if not flag_is_set(job.metadata_json, PARKED_FLAG):
-        return
-    if any(not t.excluded and t.status == TrackStatus.FAILED for t in tracks):
-        return
-    try:
-        # A Blu-ray backup is tens of GB: off the event loop.
-        await asyncio.to_thread(delete_backup, job.id)
-    except OSError as exc:
-        logger.warning("could not delete the disc backup of job_id=%s: %s", job.id, exc)
 
 
 def mark_parked(job: Job) -> None:
