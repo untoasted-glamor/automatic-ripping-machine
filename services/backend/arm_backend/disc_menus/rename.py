@@ -16,7 +16,9 @@ role and a name, so a re-apply writes where a rename put the file.
 sidecars (`.sup`, `.mks`, `.srt`) and the rows that name them (the encode's `output_path`, `sidecar_paths` and
 `replaced_sidecar_paths`; each `subtitle_ocr` task of it). Files move first; a failed move puts the moved ones
 back, and the rows change only once every file has moved. An encode still queued or running leaves the proposal
-`accepted`, and its /complete applies it. The track takes the role and the name either way.
+`accepted`, and its /complete applies it. The track takes the role and the name either way. A title renamed after
+the accept (the title table, the Identity panel) keeps its new name: /complete brings the proposal up to the track
+first (`follow_track`), and drops it when the title is no longer a named bonus.
 """
 
 from __future__ import annotations
@@ -242,8 +244,33 @@ async def apply_proposal(db: AsyncSession, proposal: MenuProposal, media_root: P
     return proposal
 
 
+def renamed_since(track: Track, proposal: MenuProposal) -> bool:
+    """True when the track's role, name or (a special's) season 0 number no longer match its accepted proposal.
+    Accepting names the track (`name_track`), so a difference means the owner changed the title after accepting."""
+    if track.role != proposal.role or track.custom_filename != proposal.name:
+        return True
+    return track.role == TrackRole.SPECIAL and track.episode_number != proposal.episode_number
+
+
+def follow_track(track: Track, proposal: MenuProposal) -> bool:
+    """Bring an accepted proposal up to the track's current name, so the owner's later rename wins over the older
+    accept. False when the track is no longer a named bonus (a main feature, an episode, no type): the menu's name
+    no longer applies, so the proposal is rejected and there is nothing to apply."""
+    if not renamed_since(track, proposal):
+        return True
+    if track.role not in BONUS_ROLES or not track.custom_filename:
+        proposal.status, proposal.last_error = MenuProposalStatus.REJECTED, None
+        logger.info("pending rename dropped proposal_id=%s: the title is no longer a named bonus", proposal.id)
+        return False
+    proposal.role, proposal.name = track.role, track.custom_filename
+    proposal.episode_number = track.episode_number if track.role == TrackRole.SPECIAL else None
+    logger.info("pending rename proposal_id=%s takes the title's later name %r", proposal.id, proposal.name)
+    return True
+
+
 async def apply_pending(db: AsyncSession, encode: TranscodeTask, media_root: Path) -> int:
-    """At an encode's /complete: apply the names accepted while it ran. A refusal is kept on the proposal."""
+    """At an encode's /complete: apply the names accepted while it ran, each brought up to the track's current name
+    first (`follow_track`). A refusal is kept on the proposal."""
     rows = (
         (
             await db.execute(
@@ -255,8 +282,13 @@ async def apply_pending(db: AsyncSession, encode: TranscodeTask, media_root: Pat
         .scalars()
         .all()
     )
+    if not rows:
+        return 0
+    track = (await db.execute(select(Track).where(col(Track.id) == encode.source_track_id))).scalar_one()
     applied = 0
     for proposal in rows:
+        if not follow_track(track, proposal):
+            continue
         try:
             await apply_proposal(db, proposal, media_root)
             applied += proposal.status == MenuProposalStatus.APPLIED

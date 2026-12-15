@@ -21,6 +21,8 @@ from arm_backend.disc_menus.rename import (  # noqa: E402
     apply_proposal,
     bonus_output_path,
     bonus_path,
+    follow_track,
+    renamed_since,
     show_folder,
 )
 from arm_backend.transcode_apply import compute_outputs  # noqa: E402
@@ -205,6 +207,7 @@ async def test_a_running_encode_leaves_the_rename_for_its_completion(tmp_path: P
 
 async def test_a_pending_rename_that_fails_keeps_why(tmp_path: Path) -> None:
     db = _setup(tmp_path, tasks=[_encode()], files=False)
+    db.rows["tracks"] = [_track(role=TrackRole.TRAILER, custom_filename="Promo Videos")]  # named at the accept
     p = _proposal(status=MenuProposalStatus.ACCEPTED)
     db.rows["menu_proposals"] = [p]
     assert await apply_pending(db, db.rows["transcode_tasks"][0], tmp_path) == 0  # type: ignore[arg-type]
@@ -275,3 +278,80 @@ async def test_a_failed_move_puts_the_moved_files_back(tmp_path: Path, monkeypat
     assert all((tmp_path / rel).exists() for rel in [OLD, *SUPS, *SRTS])
     assert db.rows["transcode_tasks"][0].output_path == OLD
     assert db.rows["tracks"][0].custom_filename is None
+
+
+# ---- a title renamed after its name was accepted (bug bash item 9, plan 2026-11-18 R4) ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("track", "proposal", "renamed"),
+    [
+        (_track(role=TrackRole.TRAILER, custom_filename="Promo Videos"), _proposal(), False),
+        (_track(role=TrackRole.TRAILER, custom_filename="Promo Videos 2"), _proposal(), True),
+        (_track(role=TrackRole.EXTRA, custom_filename="Promo Videos"), _proposal(), True),
+        (
+            _track(role=TrackRole.SPECIAL, custom_filename="Sp", episode_number=4),
+            _proposal(role=TrackRole.SPECIAL, name="Sp", episode_number=4),
+            False,
+        ),
+        (
+            _track(role=TrackRole.SPECIAL, custom_filename="Sp", episode_number=5),
+            _proposal(role=TrackRole.SPECIAL, name="Sp", episode_number=4),
+            True,
+        ),
+        # Only a special's number counts: an extra's is not part of its name.
+        (
+            _track(role=TrackRole.EXTRA, custom_filename="X", episode_number=5),
+            _proposal(role=TrackRole.EXTRA, name="X"),
+            False,
+        ),
+    ],
+    ids=["same", "new-name", "new-role", "special-same", "special-new-number", "extra-number-ignored"],
+)
+def test_renamed_since(track: Track, proposal: MenuProposal, renamed: bool) -> None:
+    assert renamed_since(track, proposal) is renamed
+
+
+def test_follow_track_takes_a_later_special_number() -> None:
+    proposal = _proposal(role=TrackRole.EXTRA, name="Old", episode_number=3, status=MenuProposalStatus.ACCEPTED)
+    assert follow_track(_track(role=TrackRole.SPECIAL, custom_filename="Sp", episode_number=5), proposal)
+    assert (proposal.role, proposal.name, proposal.episode_number) == (TrackRole.SPECIAL, "Sp", 5)
+    assert follow_track(_track(role=TrackRole.TRAILER, custom_filename="T", episode_number=5), proposal)
+    assert (proposal.role, proposal.name, proposal.episode_number) == (TrackRole.TRAILER, "T", None)
+
+
+async def test_a_title_renamed_after_the_accept_keeps_its_new_name(tmp_path: Path) -> None:
+    """Princess Tutu D4: "Étude" accepted, then renamed "Étude 2" in the title table, so fan-out encoded it as
+    "Étude 2". Its /complete must not move it back: the proposal takes the new name and is applied in place."""
+    new = f"{SHOW}/trailers/Promo Videos 2.mkv"
+    db = _setup(tmp_path, tasks=[_encode(output_path=new, sidecar_paths=None)], files=False)
+    db.rows["tracks"] = [_track(role=TrackRole.TRAILER, custom_filename="Promo Videos 2")]
+    p = _proposal(status=MenuProposalStatus.ACCEPTED)
+    db.rows["menu_proposals"] = [p]
+    assert await apply_pending(db, db.rows["transcode_tasks"][0], tmp_path) == 1  # type: ignore[arg-type]
+    assert (p.status, p.name, p.applied_path, p.last_error) == (MenuProposalStatus.APPLIED, "Promo Videos 2", new, None)
+    assert db.rows["transcode_tasks"][0].output_path == new
+    assert db.rows["tracks"][0].custom_filename == "Promo Videos 2"
+
+
+@pytest.mark.parametrize(
+    "track",
+    [_track(role=None, custom_filename=None), _track(role=TrackRole.TRAILER, custom_filename=None)],
+    ids=["no-type", "name-cleared"],
+)
+async def test_a_title_no_longer_a_named_bonus_drops_the_accepted_name(tmp_path: Path, track: Track) -> None:
+    """Steins;Gate: the movie accepted as an extra, then set back to no type. Its /complete leaves the file alone
+    and rejects the proposal instead of keeping it pending with an error."""
+    db = _setup(tmp_path, tasks=[_encode()])
+    db.rows["tracks"] = [track]
+    p = _proposal(status=MenuProposalStatus.ACCEPTED)
+    db.rows["menu_proposals"] = [p]
+    assert await apply_pending(db, db.rows["transcode_tasks"][0], tmp_path) == 0  # type: ignore[arg-type]
+    assert (p.status, p.last_error) == (MenuProposalStatus.REJECTED, None)
+    assert (tmp_path / OLD).exists() and db.rows["transcode_tasks"][0].output_path == OLD
+
+
+async def test_nothing_pending_reads_no_track(tmp_path: Path) -> None:
+    db = _setup(tmp_path, tasks=[_encode()], files=False)
+    db.rows["tracks"] = []  # a track lookup would fail
+    assert await apply_pending(db, db.rows["transcode_tasks"][0], tmp_path) == 0  # type: ignore[arg-type]
