@@ -1,14 +1,16 @@
 """Applying a name from the disc menu: the bonus layout by role, and renaming a finished encode (design v5, M4).
 
 **Layout.** Jellyfin files a show's bonuses by folder: specials in `Season 00/` matched by `S00Enn`, the rest in
-the show's extras folders by type, matched by file name. So a TV title with a bonus role and a name goes to
+the show's extras folders by type, matched by file name. A movie's extras folders work the same way, beside the
+movie's file; a movie has no specials. So a TV title with a bonus role and a name goes to
 
 - `special`: `<show folder>/Season 00/<Show> - S00Enn - <name>.<ext>` (needs its season 0 number);
 - `trailer`: `<show folder>/trailers/<name>.<ext>`;
 - `other` (the creditless OP and ED): `<show folder>/other/<name>.<ext>`;
 - `extra`: `<show folder>/extras/<name>.<ext>`,
 
-where the show folder is the encode's folder, or its parent when that is a season folder (`Season NN`,
+and a movie title with a bonus role other than `special` to the same folders under the movie folder (plan
+2026-12-10 C6), where the show (or movie) folder is the encode's folder, or its parent when that is a season folder (`Season NN`,
 `Specials`) or a bonus folder (renaming again). `compute_outputs` uses the same layout (`bonus_output_path`) for a track that already has a bonus
 role and a name, so a re-apply writes where a rename put the file.
 
@@ -88,9 +90,20 @@ def bonus_path(output_path: str, role: TrackRole, name: str, show: str, episode_
     return str(base / BONUS_FOLDERS[role] / f"{stem}{ext}")
 
 
+def layout_roles(job: Job) -> frozenset[TrackRole]:
+    """The bonus roles a job's titles are laid out by: every one on a TV job, the extras folders' on a movie job,
+    none on any other."""
+    if job.media_type == MediaType.TV:
+        return BONUS_ROLES
+    if job.media_type == MediaType.MOVIE:
+        return frozenset(BONUS_FOLDERS)
+    return frozenset()
+
+
 def bonus_output_path(job: Job, track: Track, output_path: str) -> str:
-    """`compute_outputs`' hook: a TV title that has a bonus role and a name goes in the bonus layout."""
-    if job.media_type != MediaType.TV or track.role not in BONUS_ROLES or not track.custom_filename:
+    """`compute_outputs`' hook: a title that has a bonus role its job lays out (`layout_roles`) and a name goes in
+    the bonus layout."""
+    if track.role not in layout_roles(job) or not track.custom_filename:
         return output_path
     return (
         bonus_path(output_path, track.role, track.custom_filename, job.title or "", track.episode_number) or output_path
@@ -206,6 +219,8 @@ async def apply_proposal(db: AsyncSession, proposal: MenuProposal, media_root: P
         raise RenameRefused("a special needs its season 0 number (TMDB's)")
     track = (await db.execute(select(Track).where(col(Track.id) == proposal.track_id))).scalar_one()
     job = (await db.execute(select(Job).where(col(Job.id) == track.job_id))).scalar_one()
+    if proposal.role == TrackRole.SPECIAL and job.media_type == MediaType.MOVIE:
+        raise RenameRefused("a movie has no specials (Season 00): make it an extra")
     encodes = await _encodes(db, track.id)
     done = [t for t in encodes if t.status == TranscodeTaskStatus.DONE and t.output_path]
     if not encodes or any(t.status in _LIVE for t in encodes):

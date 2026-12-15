@@ -214,12 +214,21 @@ def _where(job: Job, title: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _extra(role: TrackRole, rel: PurePosixPath) -> tuple[dict[str, Any] | None, str | None]:
+    """A bonus's library item (`rel`: under the show or movie folder), once a rename put it in its role's folder."""
+    if len(rel.parts) < 2 or rel.parts[0] != BONUS_FOLDERS[role]:
+        return None, f"a {role.value} that isn't in {BONUS_FOLDERS[role]}/ yet (name it from the menu)"
+    return {"extra": str(rel)}, None
+
+
 def _what(job: Job, track: Track, rel: PurePosixPath) -> tuple[dict[str, Any] | None, str | None]:
     """The library item a track's encode is (`rel`: under the show folder), or why the pack leaves it out."""
     role = track.role
     if job.media_type != MediaType.TV:
         if role is None or role == TrackRole.MAIN:
             return {}, None
+        if role in BONUS_FOLDERS:
+            return _extra(role, rel)
         return None, f"a {role.value} on a movie disc isn't in Jellyfin's extras layout"
     if role == TrackRole.EPISODE:
         if track.episode_number is None:
@@ -230,9 +239,7 @@ def _what(job: Job, track: Track, rel: PurePosixPath) -> tuple[dict[str, Any] | 
             return None, "a special with no season 0 number"
         return {"episode": track.episode_number, "season": 0}, None
     if role in BONUS_FOLDERS:
-        if len(rel.parts) < 2 or rel.parts[0] != BONUS_FOLDERS[role]:
-            return None, f"a {role.value} that isn't in {BONUS_FOLDERS[role]}/ yet (name it from the menu)"
-        return {"extra": str(rel)}, None
+        return _extra(role, rel)
     return None, f"a title with role {role.value if role else 'none'}"
 
 

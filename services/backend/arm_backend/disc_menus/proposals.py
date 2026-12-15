@@ -447,6 +447,12 @@ def main_feature(job: Job, tracks: Sequence[Track]) -> str | None:
     return max(timed, key=lambda t: t.expected_duration_seconds or 0).id if timed else None
 
 
+def bonus_role(job: Job, label: str) -> TrackRole:
+    """The role a bonus button's label names, for its job: a movie has no specials, so one is an extra there."""
+    role = role_of(label)
+    return TrackRole.EXTRA if role == TrackRole.SPECIAL and job.media_type == MediaType.MOVIE else role
+
+
 def _proposal(
     job: Job,
     task: TranscodeTask | None,
@@ -467,9 +473,7 @@ def _proposal(
     if main:
         row.role, row.note = TrackRole.MAIN, "confirms the main feature"
         return row
-    row.role, row.name = role_of(b.label), b.label
-    if row.role == TrackRole.SPECIAL:
-        row.episode_number = None  # TMDB's season 0 number, set by the owner
+    row.role, row.name = bonus_role(job, b.label), b.label
     if track is None:
         row.note = _not_ripped(job, index)
     elif chapter_of:

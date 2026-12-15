@@ -279,7 +279,15 @@ async def test_a_movie_disc_maps_its_main_title_by_file() -> None:
         (f"{SHOW}/Season 01/Show - S01E10.mkv", None, None),
         (f"{SHOW}/Season 01/Show - S01E11.mkv", None, None),
     ]
-    assert "title 7 (Panel.mkv): left out, a extra on a movie disc isn't in Jellyfin's extras layout" in plan.notes
+    # A named extra in the movie folder's extras/ is the movie's extra (plan 2026-12-10 C6); a special isn't.
+    assert ("extras/Panel.mkv", "00027") in [(i.extra, i.bd_clip) for i in plan.items]
+    assert "title 12 (Show - S01D02T12.mkv): left out, a special on a movie disc isn't in Jellyfin's extras layout" in (
+        plan.notes
+    )
+    assert (
+        "title 8 (Show - S01D02T08.mkv): left out, a trailer that isn't in trailers/ yet (name it from the menu)"
+        in (plan.notes)
+    )
 
 
 async def test_the_plan_skips_rows_that_are_not_titles_and_odd_refs() -> None:

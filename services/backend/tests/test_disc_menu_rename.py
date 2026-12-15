@@ -91,10 +91,15 @@ def _track(**kw: Any) -> Track:
     return Track(**fields)
 
 
-def test_bonus_output_path_only_for_a_named_tv_bonus() -> None:
+def test_bonus_output_path_only_for_a_named_bonus_its_job_lays_out() -> None:
     named = _track(role=TrackRole.TRAILER, custom_filename="Promo Videos")
     assert bonus_output_path(_job(), named, OLD) == f"{SHOW}/trailers/Promo Videos.mkv"
-    assert bonus_output_path(_job(MediaType.MOVIE), named, OLD) == OLD
+    # A movie's trailer goes in the movie folder's trailers/ (plan 2026-12-10 C6); a movie has no specials.
+    movie = "Film (2013)/Film (2013) - Track 02 - slug.mkv"
+    assert bonus_output_path(_job(MediaType.MOVIE), named, movie) == "Film (2013)/trailers/Promo Videos.mkv"
+    special = _track(role=TrackRole.SPECIAL, custom_filename="Sp", episode_number=2)
+    assert bonus_output_path(_job(MediaType.MOVIE), special, movie) == movie
+    assert bonus_output_path(_job(MediaType.MUSIC), named, OLD) == OLD
     assert bonus_output_path(_job(), _track(), OLD) == OLD
     assert bonus_output_path(_job(), _track(role=TrackRole.SPECIAL, custom_filename="Sp"), OLD) == OLD
 
@@ -355,3 +360,20 @@ async def test_nothing_pending_reads_no_track(tmp_path: Path) -> None:
     db = _setup(tmp_path, tasks=[_encode()], files=False)
     db.rows["tracks"] = []  # a track lookup would fail
     assert await apply_pending(db, db.rows["transcode_tasks"][0], tmp_path) == 0  # type: ignore[arg-type]
+
+
+async def test_a_special_on_a_movie_is_refused(tmp_path: Path) -> None:
+    db = _setup(tmp_path)
+    db.rows["jobs"][0].media_type = MediaType.MOVIE
+    proposal = _proposal(role=TrackRole.SPECIAL, episode_number=2)
+    with pytest.raises(RenameRefused, match="a movie has no specials"):
+        await apply_proposal(db, proposal, tmp_path)  # type: ignore[arg-type]
+    assert proposal.status == MenuProposalStatus.PROPOSED
+
+
+async def test_an_ocr_row_with_no_sidecars_follows_the_rename(tmp_path: Path) -> None:
+    ocr = _ocr()
+    ocr.sidecar_paths = None
+    db = _setup(tmp_path, tasks=[_encode(), ocr])
+    await apply_proposal(db, _proposal(), tmp_path)  # type: ignore[arg-type]
+    assert (ocr.output_path, ocr.sidecar_paths) == (f"{SHOW}/trailers/Promo Videos.mkv", None)

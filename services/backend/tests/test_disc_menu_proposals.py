@@ -585,3 +585,10 @@ async def test_a_menu_that_jumps_into_a_split_playlist() -> None:
     rows = {r.label: (r.scan_title, r.name, r.plays) for r in await make_proposals(db, job, preview)}  # type: ignore[arg-type]
     # The title of the clip it starts in when there is one; else the part it starts in, unnumbered.
     assert rows == {"Trailer 1": (9, "Trailer 1", "00016.mpls"), "Trailer 5": (2, "Trailer 5", "00016.mpls from 4:00")}
+
+
+async def test_a_movie_s_special_is_proposed_as_an_extra() -> None:
+    db, job = _db(_track(7))
+    job.media_type = MediaType.MOVIE
+    [row] = await make_proposals(db, job, _preview(("1", _button("1", 1, "OVA: Missing Link", _plays("00022")))))  # type: ignore[arg-type]
+    assert (row.role, row.name, row.status) == (TrackRole.EXTRA, "OVA: Missing Link", MenuProposalStatus.PROPOSED)
