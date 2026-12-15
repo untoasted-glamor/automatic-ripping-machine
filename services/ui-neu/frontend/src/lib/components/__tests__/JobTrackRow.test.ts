@@ -314,8 +314,18 @@ describe('JobTrackRow', () => {
 		renderRow(createTrack({ id: 'trk_4', index: 4, status: 'failed', last_error: null }));
 		expect(screen.queryByText('Error:')).not.toBeInTheDocument();
 		cleanup();
-		renderRow(createTrack({ id: 'trk_5', index: 5, status: 'done', last_error: 'stale error' }));
-		expect(screen.queryByText('stale error')).not.toBeInTheDocument();
+		renderRow(createTrack({ id: 'trk_5', index: 5, status: 'done', last_error: null }));
+		expect(screen.queryByTestId('track-rerip-failed')).not.toBeInTheDocument();
+		expect(screen.queryByText('Error:')).not.toBeInTheDocument();
+	});
+
+	it('shows a done title whose later rip failed as a warning that the original file was kept', () => {
+		renderRow(createTrack({ id: 'trk_5', index: 5, status: 'done', attempts: 2, last_error: 'MakeMKV exited 1' }));
+		const warning = screen.getByTestId('track-rerip-failed');
+		expect(text(warning)).toBe('Attempt to rip again failed; original file retained (MakeMKV exited 1)');
+		expect(warning).toHaveClass('job-detail-track-sub', 'job-detail-track-sub-warning');
+		expect(warning.closest('tbody')).toBe(row().closest('tbody'));
+		expect(screen.queryByText('Error:')).not.toBeInTheDocument();
 	});
 
 	it("nests the menu-name row in the title's group, and its Accept saves under the job", async () => {

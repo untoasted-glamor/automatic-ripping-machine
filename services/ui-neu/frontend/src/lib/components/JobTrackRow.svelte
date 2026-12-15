@@ -227,6 +227,15 @@
 			</td>
 		</tr>
 	{/if}
+	{#if track.status === 'done' && track.last_error}
+		<!-- A done title keeps its file when a later rip of it fails; the backend keeps that failure in last_error. -->
+		<tr class="job-detail-track-sub job-detail-track-sub-warning" data-testid="track-rerip-failed">
+			<td colspan="99" class="table-cell job-detail-track-warning" data-label="">
+				<span class="job-detail-error-strong">Attempt to rip again failed; original file retained</span>
+				<span class="job-detail-track-warning-detail">({track.last_error})</span>
+			</td>
+		</tr>
+	{/if}
 	{#if menuRowOpen && (named || nameable)}
 		<tr data-testid="track-menu-name" class="job-detail-track-sub" class:job-detail-row-flash={flash}>
 			<td colspan="99" class="table-cell" data-label="Menu name">
@@ -348,6 +357,17 @@
 	.job-detail-track-sub-error {
 		--sub-bar: var(--color-danger);
 		--sub-bg: var(--color-danger-soft);
+	}
+	/* A failed later attempt on a title that kept its file: a warning, not an error. */
+	.job-detail-track-sub-warning {
+		--sub-bar: var(--color-warning);
+		--sub-bg: var(--color-warning-soft);
+	}
+	.job-detail-track-warning {
+		color: var(--color-on-warning-soft);
+	}
+	.job-detail-track-warning-detail {
+		opacity: 0.85;
 	}
 	.job-detail-track-sub > td {
 		padding-top: 0.25rem;
