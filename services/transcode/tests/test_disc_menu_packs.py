@@ -578,3 +578,22 @@ esac
     assert "-vn" in lines[4]
     with pytest.raises(RuntimeError, match="ffmpeg exited rc=3"):
         t.audio(tmp_path / "fail.vob", tmp_path / "x.m4a")
+
+
+def test_spans_runs_clips_and_a_clip_that_follows_on() -> None:
+    from arm_common.disc_menus import hdmv
+
+    pl = hdmv.parse_playlist(
+        b.mpls([("00019", 0, 60 * SEC), ("00020", 0, 30 * SEC), ("00031", 0, 5 * SEC), ("00032", 0, 7 * SEC)])
+    )
+    run = model.LibraryItem(Path("Trailers 1.mkv"), extra="trailers/Trailers 1.mkv")
+    ep = model.LibraryItem(Path("E01.mkv"), 1)
+    media_map = model.MediaMap(
+        clips={"00031": ep, "00032": ep},
+        runs={"00016": [(("00099",), ep), (("00019", "00020"), run)]},
+    )
+    # A run's cell, then two clips of one item as one cell.
+    assert hdmv_pack._spans("00016", pl, media_map, 1) == [(0, 90 * SEC, run), (90 * SEC, 12 * SEC, ep)]
+    # A playlist mapped whole is one cell, runs or not.
+    media_map.playlists["00016"] = ep
+    assert hdmv_pack._spans("00016", pl, media_map, 1) == [(0, 102 * SEC, ep)]

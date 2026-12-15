@@ -44,7 +44,8 @@ class MenuPackItem(BaseModel):
     for a special), an extra (`extra`, its path under the show folder: `trailers/...`, `other/...`, `extras/...`)
     or, on a movie disc, neither. The disc title is a Blu-ray clip (`bd_clip`, a title of one clip: every play of
     it, the episode buttons' marks into a play-all included), a Blu-ray playlist (`bd_playlist`, a title of
-    several clips) or a DVD title number (`dvd_title`, the whole title).
+    several clips, with its clips in `bd_clips`: the whole playlist, or a run of its items when MakeMKV split the
+    playlist into several titles) or a DVD title number (`dvd_title`, the whole title).
     """
 
     file: str
@@ -53,6 +54,7 @@ class MenuPackItem(BaseModel):
     extra: str | None = None
     bd_clip: str | None = None
     bd_playlist: str | None = None
+    bd_clips: list[str] | None = None
     dvd_title: int | None = None
 
 

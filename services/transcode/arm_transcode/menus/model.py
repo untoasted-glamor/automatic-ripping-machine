@@ -58,13 +58,15 @@ class DvdSpan:
 class MediaMap:
     """Which library item each disc title is.
 
-    Blu-ray: by clip (every play item on a mapped clip starts or extends a cell) or by whole playlist.
+    Blu-ray: by clip (every play item on a mapped clip starts or extends a cell), by whole playlist, or by a run of
+    a playlist's items (`runs`: a title MakeMKV split from the playlist, by its clips).
     DVD: by title PGC (`"<vts>:<pgc>"`), as spans of its cells.
     """
 
     clips: dict[str, LibraryItem] = field(default_factory=dict)
     playlists: dict[str, LibraryItem] = field(default_factory=dict)
     titles: dict[str, list[DvdSpan]] = field(default_factory=dict)
+    runs: dict[str, list[tuple[tuple[str, ...], LibraryItem]]] = field(default_factory=dict)
 
 
 @dataclass

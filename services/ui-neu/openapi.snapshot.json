@@ -14920,6 +14920,20 @@
             ],
             "title": "Bd Playlist"
           },
+          "bd_clips": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bd Clips"
+          },
           "dvd_title": {
             "anyOf": [
               {
@@ -14937,7 +14951,7 @@
           "file"
         ],
         "title": "MenuPackItem",
-        "description": "One library file a disc menu pack's cells play, and which disc title it is (fork only, disc menus A3).\n\n`file` is relative to the media root. It is an episode (`episode`, with `season` when it isn't the disc's: 0\nfor a special), an extra (`extra`, its path under the show folder: `trailers/...`, `other/...`, `extras/...`)\nor, on a movie disc, neither. The disc title is a Blu-ray clip (`bd_clip`, a title of one clip: every play of\nit, the episode buttons' marks into a play-all included), a Blu-ray playlist (`bd_playlist`, a title of\nseveral clips) or a DVD title number (`dvd_title`, the whole title)."
+        "description": "One library file a disc menu pack's cells play, and which disc title it is (fork only, disc menus A3).\n\n`file` is relative to the media root. It is an episode (`episode`, with `season` when it isn't the disc's: 0\nfor a special), an extra (`extra`, its path under the show folder: `trailers/...`, `other/...`, `extras/...`)\nor, on a movie disc, neither. The disc title is a Blu-ray clip (`bd_clip`, a title of one clip: every play of\nit, the episode buttons' marks into a play-all included), a Blu-ray playlist (`bd_playlist`, a title of\nseveral clips, with its clips in `bd_clips`: the whole playlist, or a run of its items when MakeMKV split the\nplaylist into several titles) or a DVD title number (`dvd_title`, the whole title)."
       },
       "MenuPackPlan": {
         "properties": {

@@ -6,7 +6,8 @@ that becomes a `MediaMap` against the menu copy:
 
 - a Blu-ray clip (`bd_clip`) maps every play of that clip;
 - a Blu-ray playlist (`bd_playlist`) maps that playlist and every other playlist with the same play items (MakeMKV
-  merges identical playlists into one title, and a button may play either);
+  merges identical playlists into one title, and a button may play either); when its clips (`bd_clips`) are only a
+  run of the playlist's items (a title MakeMKV split from it), it maps that run, in the twins too;
 - a DVD title (`dvd_title`) maps its title PGC's cells, found through `VIDEO_TS.IFO`'s title table.
 
 **One job owns a pack folder.** A folder whose `menu.json` names another job (or none, a pack made by hand) is left
@@ -78,16 +79,9 @@ def _item(media_root: Path, entry: MenuPackItem) -> LibraryItem:
     return LibraryItem(media_root / entry.file, entry.episode, entry.season, entry.extra)
 
 
-def _bd_map(bdmv: Path, plan: MenuPackPlan, media_root: Path, report: BuildReport) -> MediaMap:
-    media = MediaMap()
-    for entry in plan.items:
-        item = _item(media_root, entry)
-        if entry.bd_clip:
-            media.clips[entry.bd_clip] = item
-        if entry.bd_playlist:
-            media.playlists[entry.bd_playlist] = item
-    if not media.playlists:
-        return media
+def _playlist_items(bdmv: Path) -> dict[str, tuple[tuple[str, int, int], ...]]:
+    """Each playlist of the menu copy's play items, as (clip, in, out), by name. A playlist that won't parse is left
+    out (the builder notes it)."""
     items: dict[str, tuple[tuple[str, int, int], ...]] = {}
     folder = bdmv / "PLAYLIST"
     for f in sorted(folder.iterdir()) if folder.is_dir() else []:
@@ -95,16 +89,52 @@ def _bd_map(bdmv: Path, plan: MenuPackPlan, media_root: Path, report: BuildRepor
             try:
                 pl = hdmv.parse_playlist(f.read_bytes())
             except MenuParseError:
-                continue  # the builder notes it
+                continue
             items[f.name[:5]] = tuple((i.clip, i.in_time, i.out_time) for i in pl.items)
-    for name, item in list(media.playlists.items()):
-        same = items.get(name)
-        if same is None:
+    return items
+
+
+def _twins(items: dict[str, tuple[tuple[str, int, int], ...]], name: str) -> list[str]:
+    """The other playlists with the same play items as `name`."""
+    return [other for other, its in items.items() if other != name and its == items[name]]
+
+
+def _map_playlist(
+    media: MediaMap,
+    items: dict[str, tuple[tuple[str, int, int], ...]],
+    name: str,
+    bd_clips: list[str] | None,
+    item: LibraryItem,
+) -> None:
+    """Map a `bd_playlist` item (`name`): the whole playlist and its twins, or the run of its items that `bd_clips`
+    names in each of them. A twin another item maps whole keeps that item."""
+    clips = tuple(bd_clips or ())
+    whole = not clips or clips == tuple(c for c, _, _ in items[name])
+    for other in [name, *_twins(items, name)]:
+        if not whole:
+            media.runs.setdefault(other, []).append((clips, item))
+        elif other == name:
+            media.playlists[other] = item
+        else:
+            media.playlists.setdefault(other, item)
+
+
+def _bd_map(bdmv: Path, plan: MenuPackPlan, media_root: Path, report: BuildReport) -> MediaMap:
+    media = MediaMap()
+    listed: list[tuple[str, MenuPackItem, LibraryItem]] = []
+    for entry in plan.items:
+        item = _item(media_root, entry)
+        if entry.bd_clip:
+            media.clips[entry.bd_clip] = item
+        if entry.bd_playlist:
+            listed.append((entry.bd_playlist, entry, item))
+    items = _playlist_items(bdmv) if listed else {}
+    for name, entry, item in listed:
+        if name in items:
+            _map_playlist(media, items, name, entry.bd_clips, item)
+        else:
             report.note(f"playlist {name} isn't in the menu copy")
-            continue
-        for other, its in items.items():
-            if other != name and its == same and other not in media.playlists:
-                media.playlists[other] = item
+            media.playlists[name] = item
     return media
 
 

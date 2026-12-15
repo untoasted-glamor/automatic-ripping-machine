@@ -246,7 +246,18 @@ async def test_a_title_of_several_clips_maps_by_its_playlist() -> None:
     plan, _ = await packs.plan_for(db, _pack_task())  # type: ignore[arg-type]
     assert plan is not None
     promo = next(i for i in plan.items if i.extra == "trailers/Promo Videos.mkv")
-    assert (promo.bd_playlist, promo.bd_clip) == ("00023", None)
+    assert (promo.bd_playlist, promo.bd_clips, promo.bd_clip) == ("00023", ["00028", "00058"], None)
+    # A later part of a playlist MakeMKV split: the playlist it came from, and its run of clips.
+    db.rows["jobs"][0].metadata_json["scan_result"]["titles"][4]["source_playlist"] = "00023.mpls(2)"
+    plan, _ = await packs.plan_for(db, _pack_task())  # type: ignore[arg-type]
+    assert plan is not None
+    promo = next(i for i in plan.items if i.extra == "trailers/Promo Videos.mkv")
+    assert (promo.bd_playlist, promo.bd_clips) == ("00023", ["00028", "00058"])
+    # A source that isn't a playlist: no disc title.
+    db.rows["jobs"][0].metadata_json["scan_result"]["titles"][4]["source_playlist"] = "00028.m2ts"
+    plan, _ = await packs.plan_for(db, _pack_task())  # type: ignore[arg-type]
+    assert plan is not None
+    assert not any(i.extra == "trailers/Promo Videos.mkv" for i in plan.items)
 
 
 async def test_a_dvd_title_maps_by_its_title_number() -> None:

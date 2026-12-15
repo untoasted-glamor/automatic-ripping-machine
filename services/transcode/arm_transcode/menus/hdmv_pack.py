@@ -189,6 +189,53 @@ def _sidecar_counts(item: LibraryItem) -> dict[str, int]:
     return out
 
 
+Span = tuple[int, int, LibraryItem]
+"""A cell's start and length in playlist ticks, and the library item it plays."""
+
+
+def _run_at(
+    runs: list[tuple[tuple[str, ...], LibraryItem]], clips: list[str], i: int
+) -> tuple[int, LibraryItem] | None:
+    """The run of a split playlist that starts at item `i`, as (items it takes, library item), or None."""
+    for run, item in runs:
+        if tuple(clips[i : i + len(run)]) == run:
+            return len(run), item
+    return None
+
+
+def _add_clip(spans: list[Span], start: int, dur: int, m: LibraryItem, season: int | None) -> None:
+    """Add a mapped clip's play item: it extends the last cell when it follows on and plays the same item."""
+    if spans and spans[-1][0] + spans[-1][1] == start and spans[-1][2].key(season) == m.key(season):
+        spans[-1] = (spans[-1][0], spans[-1][1] + dur, m)
+    else:
+        spans.append((start, dur, m))
+
+
+def _spans(name: str, pl: hdmv.Playlist, media: MediaMap, season: int | None) -> list[Span]:
+    """A playlist's cells: the whole playlist when one item is it, else a cell at each run of a split playlist,
+    and the mapped clips between them."""
+    whole = media.playlists.get(name)
+    if whole:
+        return [(0, pl.length, whole)]
+    runs = media.runs.get(name, [])
+    clips = [it.clip for it in pl.items]
+    starts = pl.starts
+    spans: list[Span] = []
+    i = 0
+    while i < len(pl.items):
+        run = _run_at(runs, clips, i)
+        if run is not None:
+            n, item = run
+            spans.append((starts[i], sum(it.length for it in pl.items[i : i + n]), item))
+            i += n
+            continue
+        m = media.clips.get(clips[i])
+        if m:
+            _add_clip(spans, starts[i], pl.items[i].length, m, season)
+        i += 1
+    return spans
+
+
 def _cells(
     name: str,
     pl: hdmv.Playlist,
@@ -198,23 +245,8 @@ def _cells(
     lengths: dict[Path, float],
     report: BuildReport,
 ) -> dict[str, tuple[dict[str, Any], LibraryItem]]:
-    spans: list[tuple[int, int, LibraryItem]] = []
-    whole = media.playlists.get(name)
-    if whole:
-        spans.append((0, pl.length, whole))
-    else:
-        starts = pl.starts
-        for i, it in enumerate(pl.items):
-            m = media.clips.get(it.clip)
-            if not m:
-                continue
-            start, dur = starts[i], it.length
-            if spans and spans[-1][0] + spans[-1][1] == start and spans[-1][2].key(disc.season) == m.key(disc.season):
-                spans[-1] = (spans[-1][0], spans[-1][1] + dur, m)
-            else:
-                spans.append((start, dur, m))
     cells: dict[str, tuple[dict[str, Any], LibraryItem]] = {}
-    for start, dur, m in spans:
+    for start, dur, m in _spans(name, pl, media, disc.season):
         if not m.file.exists():
             report.note(f"playlist {name} at {start}: {m.file.name} is missing, cell left out")
             continue

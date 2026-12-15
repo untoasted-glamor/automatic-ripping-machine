@@ -195,17 +195,22 @@ def _clips(value: object) -> list[int]:
     return [int(x) for x in re.findall(r"\d+", value)] if isinstance(value, str) else []
 
 
+_SOURCE_PLAYLIST = re.compile(r"^(\d{5})\.mpls(?:\(\d+\))?$", re.I)
+"""A scan title's source playlist: "00016.mpls", or "00016.mpls(1)" for a later part MakeMKV split from it."""
+
+
 def _where(job: Job, title: dict[str, Any]) -> dict[str, Any] | None:
-    """The disc title a track is, as the plan's `bd_clip`, `bd_playlist` or `dvd_title`."""
+    """The disc title a track is, as the plan's `bd_clip`, `bd_playlist` with its `bd_clips` (the builder tells
+    the whole playlist from a part of one MakeMKV split), or `dvd_title`."""
     if job.disc_type == DiscType.DVD:
         n = title.get("original_title_id")
         return {"dvd_title": int(n)} if n is not None else None
     clips = _clips(title.get("segment_map"))
     if len(clips) == 1:
         return {"bd_clip": f"{clips[0]:05d}"}
-    playlist = str(title.get("source_playlist") or "")
-    if clips and playlist.lower().endswith(".mpls"):
-        return {"bd_playlist": playlist[:-5]}
+    playlist = _SOURCE_PLAYLIST.match(str(title.get("source_playlist") or ""))
+    if clips and playlist:
+        return {"bd_playlist": playlist.group(1), "bd_clips": [f"{c:05d}" for c in clips]}
     return None
 
 

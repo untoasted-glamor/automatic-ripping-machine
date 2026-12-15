@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from arm_common.schemas import MenuPackItem, MenuPackPlan
 from arm_transcode.menus import task as pack_task
-from arm_transcode.menus.model import PACK_FILE
+from arm_transcode.menus.model import PACK_FILE, BuildReport
 
 from tests import _disc_menu_builders as b
 from tests.test_disc_menu_packs import SEC, FakeTools, _bd_copy, _dvd_copy
@@ -159,6 +159,59 @@ def test_a_blu_ray_with_no_playlist_folder_maps_clips_only(tmp_path: Path) -> No
     # An unreadable playlist is the builder's to note.
     (menu / "BDMV/PLAYLIST/00010.mpls").write_bytes(b"junk")
     assert "00003" in pack_task._bd_map(menu / "BDMV", plan, tmp_path, BuildReport("")).playlists
+
+
+def test_a_playlist_makemkv_split_gets_a_cell_per_part(tmp_path: Path) -> None:
+    """Steins;Gate's trailers (plan 2026-12-10 C5): 00016 is six clips that MakeMKV split into three titles; 00017
+    is its twin. The Trailers button plays all three files back to back."""
+    menu, media = _bd(tmp_path)
+    clips = [("00019", 60), ("00020", 30), ("00021", 40), ("00022", 50), ("00023", 20), ("00024", 10)]
+    items = [(c, 0, secs * SEC) for c, secs in clips]
+    for name in ("00016", "00017"):
+        (menu / f"BDMV/PLAYLIST/{name}.mpls").write_bytes(b.mpls(items))
+    b.write_files(media, {f"{SHOW}/trailers/Trailers {n}.mkv": b"mkv" for n in (1, 2, 3)})
+
+    def part(n: int, **where: object) -> MenuPackItem:
+        return MenuPackItem(file=f"{SHOW}/trailers/Trailers {n}.mkv", extra=f"trailers/Trailers {n}.mkv", **where)  # type: ignore[arg-type]
+
+    plan = _bd_plan(
+        items=[
+            part(1, bd_playlist="00016", bd_clips=["00019", "00020"]),
+            part(2, bd_playlist="00016", bd_clips=["00021", "00022", "00023"]),
+            part(3, bd_clip="00024"),
+            # bd_clips naming the whole playlist: the whole playlist, as without them.
+            MenuPackItem(
+                file=f"{SHOW}/trailers/Trailer.mkv",
+                extra="trailers/Trailer.mkv",
+                bd_playlist="00003",
+                bd_clips=["00020", "00021"],
+            ),
+        ]
+    )
+    pack_task.build_pack(plan, menu, media, FakeTools(), lambda pct, what: None)
+    cells = _pack(media)["media"]  # type: ignore[index]
+    for name in ("00016", "00017"):
+        assert cells[name]["cells"] == {  # type: ignore[index]
+            "0": {"extra": "trailers/Trailers 1.mkv", "offset": 0.0, "dur": 90.0, "file": "Trailers 1.mkv"},
+            str(90 * SEC): {"extra": "trailers/Trailers 2.mkv", "offset": 0.0, "dur": 110.0, "file": "Trailers 2.mkv"},
+            str(200 * SEC): {"extra": "trailers/Trailers 3.mkv", "offset": 0.0, "dur": 10.0, "file": "Trailers 3.mkv"},
+        }
+    for name in ("00003", "00013"):
+        assert cells[name]["cells"]["0"]["dur"] == 35.0  # type: ignore[index]
+
+
+def test_an_item_mapped_whole_keeps_its_twin_over_another_s(tmp_path: Path) -> None:
+    menu, _ = _bd(tmp_path)
+    other = MenuPackItem(file="o.mkv", extra="trailers/o.mkv", bd_playlist="00013")
+    plan = _bd_plan(items=[MenuPackItem(file="t.mkv", extra="trailers/t.mkv", bd_playlist="00003"), other])
+    media = pack_task._bd_map(menu / "BDMV", plan, tmp_path, BuildReport(""))
+    assert {k: v.file.name for k, v in media.playlists.items() if k in ("00003", "00013")} == {
+        "00003": "t.mkv",
+        "00013": "o.mkv",
+    }
+    plan = _bd_plan(items=[other, MenuPackItem(file="t.mkv", extra="trailers/t.mkv", bd_playlist="00003")])
+    media = pack_task._bd_map(menu / "BDMV", plan, tmp_path, BuildReport(""))
+    assert media.playlists["00013"].file.name == "o.mkv" and media.playlists["00003"].file.name == "t.mkv"
 
 
 # ------------------------------------------------------------------------------------------ DVD
