@@ -90,36 +90,35 @@
 					<th class="table-header">Transcode</th>
 				</tr>
 			</thead>
-			<tbody>
-				{#each tracks as track (track.id)}
-					<JobTrackRow
-						{job}
-						{track}
-						preview={previewByTrack.get(track.id)}
-						{tracksAreSeries}
-						editing={editingTrackId === track.id}
-						ontoggleedit={() => {
-							editingTrackId = editingTrackId === track.id ? null : track.id;
-						}}
-						oncloseedit={() => {
-							editingTrackId = null;
-						}}
-						ontitleapplied={handleTrackTitleApply}
-						{ripStarted}
-						lockedReason={keepLockedReason(job.status, parks)}
-						lastKept={choosing && keptCount === 1}
-						{onkeepchanged}
-						{onkeeperror}
-						{hasMenu}
-						named={menuByTrack.get(track.id)}
-						menuRowOpen={menuRowOpen(track.id)}
-						ontogglemenurow={() => ontogglemenurow(track.id)}
-						{onmenuchange}
-						{onmenunamed}
-						flash={flashTrackId === track.id}
-					/>
-				{/each}
-			</tbody>
+			<!-- Each JobTrackRow is its own <tbody>: a title and the rows nested under it. -->
+			{#each tracks as track (track.id)}
+				<JobTrackRow
+					{job}
+					{track}
+					preview={previewByTrack.get(track.id)}
+					{tracksAreSeries}
+					editing={editingTrackId === track.id}
+					ontoggleedit={() => {
+						editingTrackId = editingTrackId === track.id ? null : track.id;
+					}}
+					oncloseedit={() => {
+						editingTrackId = null;
+					}}
+					ontitleapplied={handleTrackTitleApply}
+					{ripStarted}
+					lockedReason={keepLockedReason(job.status, parks)}
+					lastKept={choosing && keptCount === 1}
+					{onkeepchanged}
+					{onkeeperror}
+					{hasMenu}
+					named={menuByTrack.get(track.id)}
+					menuRowOpen={menuRowOpen(track.id)}
+					ontogglemenurow={() => ontogglemenurow(track.id)}
+					{onmenuchange}
+					{onmenunamed}
+					flash={flashTrackId === track.id}
+				/>
+			{/each}
 		</table>
 	</div>
 	{@render footer?.()}

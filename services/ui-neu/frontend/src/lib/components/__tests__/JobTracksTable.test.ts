@@ -92,6 +92,21 @@ describe('JobTracksTable', () => {
 		expect(screen.queryByRole('columnheader', { name: 'Episode' })).not.toBeInTheDocument();
 	});
 
+	it("groups each title with the rows nested under it, so a nested row sits in its own title's group", async () => {
+		renderTable(series());
+		await fireEvent.click(cellOf(trackRows()[1], 'Title'));
+		const groups = screen.getAllByTestId('track-group');
+		expect(groups).toHaveLength(3);
+		expect(groups.map((g) => g.tagName)).toEqual(['TBODY', 'TBODY', 'TBODY']);
+		// Title 2's error and its title search are in title 2's group; the others hold only their title.
+		const [, second] = groups;
+		expect(second.querySelector('tr.table-row')?.id).toBe('track-row-trk_2');
+		expect(second.querySelectorAll('tr.job-detail-track-sub')).toHaveLength(2);
+		expect(second.querySelector('tr.job-detail-track-sub-error')).toHaveTextContent('MakeMKV exited 1');
+		expect(groups[0].querySelectorAll('tr')).toHaveLength(1);
+		expect(groups[2].querySelectorAll('tr')).toHaveLength(1);
+	});
+
 	it('renders one row per track and hands each its own preview', () => {
 		renderTable(series(), {
 			previews: [

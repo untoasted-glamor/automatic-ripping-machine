@@ -343,6 +343,9 @@ describe('Job detail page (v3)', () => {
 		const [row] = await screen.findAllByTestId('track-menu-name');
 		expect(row).toHaveTextContent('Textless OP');
 		expect(screen.getAllByTestId('track-menu-name')).toHaveLength(1);
+		// The menu-name row is nested in its own title's group.
+		expect(row).toHaveClass('job-detail-track-sub');
+		expect(row.closest('tbody')?.querySelector('tr.table-row')?.id).toBe('track-row-trk_19');
 		await fireEvent.click(screen.getByTestId('dm-accept-all'));
 		expect(vi.mocked(acceptAllMenuProposals)).toHaveBeenCalledWith('job_42');
 		expect(await screen.findByTestId('dm-refused')).toHaveTextContent('1 name was not accepted');

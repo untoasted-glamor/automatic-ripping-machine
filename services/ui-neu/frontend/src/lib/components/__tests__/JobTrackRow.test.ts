@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderComponent, screen, cleanup, waitFor, fireEvent, within } from '$lib/test-utils';
 import JobTrackRowHarness from './JobTrackRowHarness.svelte';
 import { createJob, createTrack } from '$lib/components/__fixtures__/job';
-import type { JobView, NamingPreviewItem, TrackView } from '$lib/types/api.gen';
+import type { JobView, MenuProposalView, NamingPreviewItem, TrackView } from '$lib/types/api.gen';
 import { searchMetadata, updateTrack } from '$lib/api/jobs';
+import { updateMenuProposal } from '$lib/api/discMenus';
 import * as authStore from '$lib/stores/auth';
 
 vi.mock('$lib/stores/auth', async () => {
@@ -16,6 +17,8 @@ vi.mock('$lib/stores/auth', async () => {
 		__setRole: (r: string | null) => _role.set(r)
 	};
 });
+
+vi.mock('$lib/api/discMenus', () => ({ updateMenuProposal: vi.fn() }));
 
 vi.mock('$lib/api/jobs', () => ({
 	searchMetadata: vi.fn(),
@@ -37,6 +40,8 @@ interface Overrides {
 	tracksAreSeries?: boolean;
 	preview?: NamingPreviewItem;
 	editing?: boolean;
+	// This title's menu name, with its row open.
+	named?: MenuProposalView;
 }
 
 function renderRow(track: TrackView, overrides: Overrides = {}) {
@@ -55,9 +60,9 @@ function renderRow(track: TrackView, overrides: Overrides = {}) {
 		lastKept: false,
 		onkeepchanged,
 		onkeeperror,
-		hasMenu: false,
-		named: undefined,
-		menuRowOpen: false,
+		hasMenu: overrides.named !== undefined,
+		named: overrides.named,
+		menuRowOpen: overrides.named !== undefined,
 		ontogglemenurow: vi.fn(),
 		onmenuchange: vi.fn(),
 		onmenunamed: vi.fn(),
@@ -233,6 +238,13 @@ describe('JobTrackRow', () => {
 			renderRow(bare(), { tracksAreSeries: true });
 			expect(text(cell('Episode'))).toBe('-');
 		});
+
+		it('does nothing on a click when the disc has no menu to name the title from', async () => {
+			renderRow(bare(), { tracksAreSeries: true });
+			await fireEvent.click(cell('Episode'));
+			expect(cell('Episode')).not.toHaveAttribute('title');
+			expect(screen.queryByTestId('track-menu-name')).not.toBeInTheDocument();
+		});
 	});
 
 	it('shows the preview name with a custom badge, else excluded, else a dash, in Filename', () => {
@@ -304,6 +316,22 @@ describe('JobTrackRow', () => {
 		cleanup();
 		renderRow(createTrack({ id: 'trk_5', index: 5, status: 'done', last_error: 'stale error' }));
 		expect(screen.queryByText('stale error')).not.toBeInTheDocument();
+	});
+
+	it("nests the menu-name row in the title's group, and its Accept saves under the job", async () => {
+		const named: MenuProposalView = {
+			id: 'mnp_1', job_id: 'job_1', track_id: 'trk_8', page: '2', button: 12, label: 'Promo Videos', score: 0.99,
+			plays: '00023.mpls', role: 'trailer', name: 'Promo Videos', episode_number: null, note: null,
+			status: 'proposed', applied_path: null, last_error: null,
+			created_at: '2026-11-12T00:00:00Z', updated_at: '2026-11-12T00:00:00Z'
+		}; // prettier-ignore
+		vi.mocked(updateMenuProposal).mockResolvedValue({ ...named, status: 'accepted' });
+		renderRow(createTrack({ id: 'trk_8', index: 8, status: 'done' }), { job: { id: 'job_9' }, named });
+		const menuRow = screen.getByTestId('track-menu-name');
+		expect(menuRow).toHaveClass('job-detail-track-sub');
+		expect(menuRow.closest('tbody')).toBe(row().closest('tbody'));
+		await fireEvent.click(within(menuRow).getByRole('button', { name: 'Accept' }));
+		await waitFor(() => expect(updateMenuProposal).toHaveBeenCalledWith('job_9', 'mnp_1', expect.anything()));
 	});
 
 	// The fork's Keep column (upstream's Include column is not added).

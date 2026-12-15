@@ -5,8 +5,7 @@
 	let props: ComponentProps<typeof JobTrackRow> = $props();
 </script>
 
+<!-- JobTrackRow is a <tbody> of its own. -->
 <table>
-	<tbody>
-		<JobTrackRow {...props} />
-	</tbody>
+	<JobTrackRow {...props} />
 </table>

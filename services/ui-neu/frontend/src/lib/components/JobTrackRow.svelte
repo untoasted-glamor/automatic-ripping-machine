@@ -70,190 +70,194 @@
 	let nameable = $derived($isAdmin && hasMenu && track.kind === 'video_title');
 </script>
 
-<tr
-	class="table-row job-detail-track-row"
-	class:job-detail-row-flash={flash}
-	id="track-row-{track.id}"
-	data-disabled={track.excluded}
->
-	<td class="table-cell" data-label="#">{isDiscMenu(track) ? '-' : track.index}</td>
-	<td class="table-cell job-detail-track-kind" data-label="Kind">{trackKindLabel(track.kind)}</td>
-	<td
-		class="table-cell {$isAdmin && !isDiscMenu(track) ? 'job-detail-track-title-cell' : ''}"
-		data-label="Title"
-		onclick={$isAdmin && !isDiscMenu(track) ? ontoggleedit : undefined}
+<!-- A title and the rows under it (its error, its menu name, its title search) are one group, so a nested row
+     reads as part of the title above it: one divider under the group, the nested rows indented with a bar. -->
+<tbody class="job-detail-track-group" data-testid="track-group">
+	<tr
+		class="table-row job-detail-track-row"
+		class:job-detail-row-flash={flash}
+		id="track-row-{track.id}"
+		data-disabled={track.excluded}
 	>
-		{#if isDiscMenu(track)}
-			<span class="job-detail-track-title job-detail-track-title-strong" data-testid="menu-row">Disc menu</span>
-			{#if menuSkippedReason(track)}
-				<span class="job-detail-track-faint" data-testid="menu-skip-reason">({menuSkippedReason(track)})</span>
-			{/if}
-		{:else if track.title}
-			<div class="flex items-center gap-1.5">
-				{#if track.poster_url}
-					<img
-						data-poster
-						src={posterSrc(track.poster_url)}
-						alt=""
-						class="job-detail-track-poster"
-						onerror={posterFallback}
-					/>
+		<td class="table-cell" data-label="#">{isDiscMenu(track) ? '-' : track.index}</td>
+		<td class="table-cell job-detail-track-kind" data-label="Kind">{trackKindLabel(track.kind)}</td>
+		<td
+			class="table-cell {$isAdmin && !isDiscMenu(track) ? 'job-detail-track-title-cell' : ''}"
+			data-label="Title"
+			onclick={$isAdmin && !isDiscMenu(track) ? ontoggleedit : undefined}
+		>
+			{#if isDiscMenu(track)}
+				<span class="job-detail-track-title job-detail-track-title-strong" data-testid="menu-row">Disc menu</span>
+				{#if menuSkippedReason(track)}
+					<span class="job-detail-track-faint" data-testid="menu-skip-reason">({menuSkippedReason(track)})</span>
 				{/if}
-				<div>
-					<span class="job-detail-track-title job-detail-track-title-strong">{track.title}</span>
-					{#if track.year}
-						<span class="job-detail-track-year"> ({track.year})</span>
+			{:else if track.title}
+				<div class="flex items-center gap-1.5">
+					{#if track.poster_url}
+						<img
+							data-poster
+							src={posterSrc(track.poster_url)}
+							alt=""
+							class="job-detail-track-poster"
+							onerror={posterFallback}
+						/>
 					{/if}
-					<div class="mt-0.5 flex flex-wrap items-center gap-1">
-						{#if track.imdb_id}
-							<a
-								href="https://www.imdb.com/title/{track.imdb_id}"
-								target="_blank"
-								rel="noopener noreferrer"
-								onclick={(e) => e.stopPropagation()}
-								class="badge badge-imdb job-detail-track-imdb-badge">IMDb</a
-							>
+					<div>
+						<span class="job-detail-track-title job-detail-track-title-strong">{track.title}</span>
+						{#if track.year}
+							<span class="job-detail-track-year"> ({track.year})</span>
 						{/if}
-						{#if track.edition}
-							<span class="job-detail-track-meta-pill">{track.edition}</span>
-						{/if}
-						{#if track.role}
-							<span class="job-detail-track-meta-pill">{track.role}</span>
-						{/if}
+						<div class="mt-0.5 flex flex-wrap items-center gap-1">
+							{#if track.imdb_id}
+								<a
+									href="https://www.imdb.com/title/{track.imdb_id}"
+									target="_blank"
+									rel="noopener noreferrer"
+									onclick={(e) => e.stopPropagation()}
+									class="badge badge-imdb job-detail-track-imdb-badge">IMDb</a
+								>
+							{/if}
+							{#if track.edition}
+								<span class="job-detail-track-meta-pill">{track.edition}</span>
+							{/if}
+							{#if track.role}
+								<span class="job-detail-track-meta-pill">{track.role}</span>
+							{/if}
+						</div>
 					</div>
 				</div>
-			</div>
-		{:else}
-			<span class="job-detail-track-untitled"
-				>{job.title || 'Untitled'}{#if job.year}
-					({job.year}){/if}</span
+			{:else}
+				<span class="job-detail-track-untitled"
+					>{job.title || 'Untitled'}{#if job.year}
+						({job.year}){/if}</span
+				>
+			{/if}
+		</td>
+		{#if nameColumn}
+			<td
+				class="table-cell {nameable ? 'job-detail-track-title-cell' : ''}"
+				data-label={tracksAreSeries ? 'Episode' : 'Extra'}
+				data-testid="track-name-cell"
+				title={nameable ? (menuRowOpen ? 'Hide its menu name' : 'Name it from the menu') : undefined}
+				onclick={nameable ? () => ontogglemenurow() : undefined}
 			>
-		{/if}
-	</td>
-	{#if nameColumn}
-		<td
-			class="table-cell {nameable ? 'job-detail-track-title-cell' : ''}"
-			data-label={tracksAreSeries ? 'Episode' : 'Extra'}
-			data-testid="track-name-cell"
-			title={nameable ? (menuRowOpen ? 'Hide its menu name' : 'Name it from the menu') : undefined}
-			onclick={nameable ? () => ontogglemenurow() : undefined}
-		>
-			{#if track.episode_number != null}
-				<span class="job-detail-track-title job-detail-track-title-strong">{track.episode_number}</span>
-				{#if track.episode_name}
-					<span class="ml-1.5 job-detail-track-episode-name">{track.episode_name}</span>
+				{#if track.episode_number != null}
+					<span class="job-detail-track-title job-detail-track-title-strong">{track.episode_number}</span>
+					{#if track.episode_name}
+						<span class="ml-1.5 job-detail-track-episode-name">{track.episode_name}</span>
+					{/if}
+				{:else}
+					<span class="job-detail-track-faint">-</span>
 				{/if}
+			</td>
+		{/if}
+		<td
+			class="truncate table-cell mono job-detail-track-filename"
+			data-label="Filename"
+			title={preview?.output_name ?? ''}
+		>
+			{#if preview?.output_name}
+				<span>{preview.output_name}</span>
+				{#if track.custom_filename}
+					<span class="ml-1 badge badge-sm badge-warning">custom</span>
+				{/if}
+			{:else}
+				<span class="job-detail-track-faint">{track.excluded ? 'excluded' : '-'}</span>
+			{/if}
+		</td>
+		<td class="table-cell" data-label="Length" data-testid="track-duration">
+			{#if length && !length.estimated}
+				{length.label}
+			{:else if length}
+				<span class="job-detail-track-faint" title="Scan-time estimate">~{length.label}</span>
+			{:else}-{/if}
+		</td>
+		<td class="table-cell job-detail-track-kind" data-label="Size">{trackSizeLabel(track)}</td>
+		<td class="table-cell" data-label="Keep">
+			{#if $isAdmin}
+				<TrackKeepToggle
+					jobId={job.id}
+					{track}
+					{lockedReason}
+					{lastKept}
+					onchanged={onkeepchanged}
+					onerror={onkeeperror}
+				/>
+			{:else}
+				<span class="job-detail-track-untitled">{track.excluded ? 'Left out' : 'Kept'}</span>
+			{/if}
+			<PlayAllBadge {track} />
+		</td>
+		<!-- Rip outcome -->
+		<td class="table-cell" data-label="Rip">
+			<span class="flex items-center gap-1">
+				<StatusBadge status={trackRipStatus(track, ripStarted)} />
+				{#if track.attempts > 1}
+					<span class="job-detail-track-attempts" title="Rip attempts">x{track.attempts}</span>
+				{/if}
+			</span>
+		</td>
+		<!-- Transcode outcome (— when no transcode task yet) -->
+		<td class="table-cell" data-label="Transcode">
+			{#if track.transcode_status}
+				<span class="flex items-center gap-1">
+					<StatusBadge status={track.transcode_status} />
+					{#if track.transcode_status === 'in_progress' && track.transcode_fps != null}
+						<span class="job-detail-track-faint" title="Encoder frame rate"
+							>{formatFps(track.transcode_fps, track.transcode_avg_fps)}</span
+						>
+					{/if}
+				</span>
 			{:else}
 				<span class="job-detail-track-faint">-</span>
 			{/if}
+			{#if track.subtitle_ocr_status}
+				<span class="job-detail-track-ocr" data-testid="track-ocr-status">
+					<TaskKindChip kind="subtitle_ocr" />
+					<StatusBadge status={track.subtitle_ocr_status} />
+				</span>
+			{/if}
 		</td>
+	</tr>
+	{#if track.status === 'failed' && track.last_error}
+		<tr class="job-detail-track-sub job-detail-track-sub-error">
+			<td colspan="99" class="table-cell job-detail-track-error" data-label="">
+				<span class="job-detail-error-strong">Error:</span>
+				{track.last_error}
+			</td>
+		</tr>
 	{/if}
-	<td
-		class="truncate table-cell mono job-detail-track-filename"
-		data-label="Filename"
-		title={preview?.output_name ?? ''}
-	>
-		{#if preview?.output_name}
-			<span>{preview.output_name}</span>
-			{#if track.custom_filename}
-				<span class="ml-1 badge badge-sm badge-warning">custom</span>
-			{/if}
-		{:else}
-			<span class="job-detail-track-faint">{track.excluded ? 'excluded' : '-'}</span>
-		{/if}
-	</td>
-	<td class="table-cell" data-label="Length" data-testid="track-duration">
-		{#if length && !length.estimated}
-			{length.label}
-		{:else if length}
-			<span class="job-detail-track-faint" title="Scan-time estimate">~{length.label}</span>
-		{:else}-{/if}
-	</td>
-	<td class="table-cell job-detail-track-kind" data-label="Size">{trackSizeLabel(track)}</td>
-	<td class="table-cell" data-label="Keep">
-		{#if $isAdmin}
-			<TrackKeepToggle
-				jobId={job.id}
-				{track}
-				{lockedReason}
-				{lastKept}
-				onchanged={onkeepchanged}
-				onerror={onkeeperror}
-			/>
-		{:else}
-			<span class="job-detail-track-untitled">{track.excluded ? 'Left out' : 'Kept'}</span>
-		{/if}
-		<PlayAllBadge {track} />
-	</td>
-	<!-- Rip outcome -->
-	<td class="table-cell" data-label="Rip">
-		<span class="flex items-center gap-1">
-			<StatusBadge status={trackRipStatus(track, ripStarted)} />
-			{#if track.attempts > 1}
-				<span class="job-detail-track-attempts" title="Rip attempts">x{track.attempts}</span>
-			{/if}
-		</span>
-	</td>
-	<!-- Transcode outcome (— when no transcode task yet) -->
-	<td class="table-cell" data-label="Transcode">
-		{#if track.transcode_status}
-			<span class="flex items-center gap-1">
-				<StatusBadge status={track.transcode_status} />
-				{#if track.transcode_status === 'in_progress' && track.transcode_fps != null}
-					<span class="job-detail-track-faint" title="Encoder frame rate"
-						>{formatFps(track.transcode_fps, track.transcode_avg_fps)}</span
-					>
+	{#if menuRowOpen && (named || nameable)}
+		<tr data-testid="track-menu-name" class="job-detail-track-sub" class:job-detail-row-flash={flash}>
+			<td colspan="99" class="table-cell" data-label="Menu name">
+				{#if named}
+					<MenuProposalEditor
+						jobId={job.id}
+						proposal={named}
+						trackStatus={track.status}
+						canEdit={$isAdmin}
+						onchange={onmenuchange}
+					/>
+				{:else}
+					<MenuNameByHand jobId={job.id} trackId={track.id} onsaved={onmenunamed} oncancel={() => ontogglemenurow()} />
 				{/if}
-			</span>
-		{:else}
-			<span class="job-detail-track-faint">-</span>
-		{/if}
-		{#if track.subtitle_ocr_status}
-			<span class="job-detail-track-ocr" data-testid="track-ocr-status">
-				<TaskKindChip kind="subtitle_ocr" />
-				<StatusBadge status={track.subtitle_ocr_status} />
-			</span>
-		{/if}
-	</td>
-</tr>
-{#if track.status === 'failed' && track.last_error}
-	<tr>
-		<td colspan="99" class="table-cell job-detail-track-error" data-label="">
-			<span class="job-detail-error-strong">Error:</span>
-			{track.last_error}
-		</td>
-	</tr>
-{/if}
-{#if menuRowOpen && (named || nameable)}
-	<tr data-testid="track-menu-name" class:job-detail-row-flash={flash}>
-		<td colspan="99" class="table-cell" data-label="Menu name">
-			{#if named}
-				<MenuProposalEditor
+			</td>
+		</tr>
+	{/if}
+	{#if editing}
+		<tr class="job-detail-track-sub">
+			<td colspan="99" class="table-cell" data-label="">
+				<TrackTitleSearch
 					jobId={job.id}
-					proposal={named}
-					trackStatus={track.status}
-					canEdit={$isAdmin}
-					onchange={onmenuchange}
+					{track}
+					mediaType={job.media_type}
+					onapply={ontitleapplied}
+					onclose={oncloseedit}
 				/>
-			{:else}
-				<MenuNameByHand jobId={job.id} trackId={track.id} onsaved={onmenunamed} oncancel={() => ontogglemenurow()} />
-			{/if}
-		</td>
-	</tr>
-{/if}
-{#if editing}
-	<tr>
-		<td colspan="99" class="table-cell" data-label="">
-			<TrackTitleSearch
-				jobId={job.id}
-				{track}
-				mediaType={job.media_type}
-				onapply={ontitleapplied}
-				onclose={oncloseedit}
-			/>
-		</td>
-	</tr>
-{/if}
+			</td>
+		</tr>
+	{/if}
+</tbody>
 
 <style>
 	.job-detail-track-kind {
@@ -318,8 +322,50 @@
 		color: var(--color-text-faint);
 	}
 	.job-detail-track-error {
-		background: var(--color-danger-soft);
 		color: var(--color-on-danger-soft);
+	}
+	/* The group: one divider under the title and its nested rows, and one hover for all of them. */
+	.job-detail-track-group {
+		border-bottom: 1px solid var(--color-border);
+		transition: background-color var(--motion-fast) var(--ease);
+	}
+	.job-detail-track-group:last-child {
+		border-bottom: 0;
+	}
+	.job-detail-track-group:hover {
+		background: var(--color-primary-tint-1);
+	}
+	.job-detail-track-group > tr,
+	.job-detail-track-group > tr:hover {
+		border-bottom: 0;
+		background: transparent;
+	}
+	/* A nested row: indented past the # column, with a bar down from the title's index. */
+	.job-detail-track-sub {
+		--sub-bar: var(--color-border-strong);
+		--sub-bg: var(--color-primary-tint-1);
+	}
+	.job-detail-track-sub-error {
+		--sub-bar: var(--color-danger);
+		--sub-bg: var(--color-danger-soft);
+	}
+	.job-detail-track-sub > td {
+		padding-top: 0.25rem;
+		padding-left: 2.25rem;
+		background:
+			linear-gradient(var(--sub-bar), var(--sub-bar)) 0.875rem 0 / 3px 100% no-repeat,
+			linear-gradient(var(--sub-bg), var(--sub-bg)) 1.5rem 0 / 100% 100% no-repeat;
+	}
+	@media (max-width: 1023.98px) {
+		.job-detail-track-sub > td {
+			padding-left: 1rem;
+			background:
+				linear-gradient(var(--sub-bar), var(--sub-bar)) 0 0 / 3px 100% no-repeat,
+				linear-gradient(var(--sub-bg), var(--sub-bg)) 0.5rem 0 / 100% 100% no-repeat;
+		}
+		.job-detail-track-sub {
+			padding-top: 0;
+		}
 	}
 	.job-detail-track-row {
 		/* A menu box's jump lands the row clear of the top bar. */
