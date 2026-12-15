@@ -23,10 +23,12 @@ from arm_backend.disc_menus.proposals import (  # noqa: E402
     make_proposals,
     match_bd,
     match_dvd,
+    parts_played,
     plays_text,
     read_preview,
     resolve,
     role_of,
+    split_parts,
     with_audio_versions,
 )
 from arm_common import (  # noqa: E402
@@ -494,3 +496,92 @@ def test_main_feature() -> None:
     assert main_feature(job, [_track(0), menu]) is None
     job.media_type = MediaType.TV
     assert main_feature(job, [movie]) is None
+
+
+# Steins;Gate's trailers (plan 2026-12-10 C4): one playlist of six clips that MakeMKV split into three titles, the
+# last under the rip's minimum.
+_TRAILERS = {
+    "00016": {"items": [{"clip": f"000{c}", "in": 0, "out": 60 * T} for c in range(19, 25)], "marks": []},
+}
+_SPLIT = [
+    {"index": 1, "segment_map": "19,20", "source_playlist": "00016.mpls", "duration_seconds": 120},
+    {"index": 2, "segment_map": "21,22,23", "source_playlist": "00016.mpls(1)", "duration_seconds": 180},
+    {"index": 3, "segment_map": "24", "source_playlist": "00016.mpls(2)", "duration_seconds": 60},
+    {"index": 9, "segment_map": "19", "source_playlist": "00019.m2ts"},
+]
+
+
+def test_split_parts() -> None:
+    clips = list(range(19, 25))
+    # The longest run, over a title of a clip alone.
+    assert split_parts(_SPLIT, "00016", clips) == [(1, 0), (2, 2), (3, 5)]
+    # Of two runs as long, the one named after the playlist.
+    twin = {"index": 8, "segment_map": "21,22,23", "source_playlist": "00030.mpls"}
+    assert split_parts([twin, *_SPLIT], "00016", clips) == [(1, 0), (2, 2), (3, 5)]
+    assert split_parts([twin, *_SPLIT], "00099", clips) == [(1, 0), (8, 2), (3, 5)]
+    # A gap: not split into titles. One title of it whole: not split.
+    assert split_parts(_SPLIT[:2], "00016", clips) == []
+    assert split_parts(_SPLIT, "00016", [19, 20]) == []
+    assert split_parts(_SPLIT, "00016", []) == []
+
+
+def test_parts_played() -> None:
+    assert parts_played(_TRAILERS, _SPLIT, _plays("00016")) == [1, 2, 3]
+    # Partway: the part the play starts in.
+    assert parts_played(_TRAILERS, _SPLIT, _plays("00016", 3 * 60 * T + 5)) == [2]
+    assert parts_played(_TRAILERS, _SPLIT, _plays("00016", 5 * 60 * T)) == [3]
+    assert parts_played(_TRAILERS, _SPLIT, _plays("00016", 99 * 60 * T)) == []
+    assert parts_played(_TRAILERS, _SPLIT[:2], _plays("00016")) == []
+    assert parts_played(_TRAILERS, _SPLIT, _plays("00099")) == []
+
+
+async def test_a_split_playlist_links_to_all_its_parts() -> None:
+    db, job = _db(_track(1), _track(2))
+    job.metadata_json = {"scan_result": {"titles": _SPLIT, "min_length_seconds": 120}}
+    preview = {
+        **_preview(
+            ("4", _button("4", 12, "Trailers", _plays("00016"), 0.42)),
+            ("5", _button("5", 2, "Play All", _plays("00016"))),
+        ),
+        "playlists": _TRAILERS,
+    }
+    rows = await make_proposals(db, job, preview)  # type: ignore[arg-type]
+    # The part under the minimum gets a left-out track, kept whatever its length once ticked.
+    [short] = [t for t in db.rows["tracks"] if t.index == 3]
+    assert (short.excluded, short.any_length) == (True, True)
+    got = {(r.scan_title, r.label): (r.status, r.role, r.name, r.plays, r.note) for r in rows}
+    assert got == {
+        (1, "Trailers"): (MenuProposalStatus.PROPOSED, TrackRole.TRAILER, "Trailers 1", "00016.mpls, part 1 of 3", None),
+        (2, "Trailers"): (MenuProposalStatus.PROPOSED, TrackRole.TRAILER, "Trailers 2", "00016.mpls, part 2 of 3", None),
+        (3, "Trailers"): (
+            MenuProposalStatus.PROPOSED, TrackRole.TRAILER, "Trailers 3", "00016.mpls, part 3 of 3", "left out of the rip"
+        ),
+        # A play-all's parts get no name, and no part number on it.
+        (1, "Play All"): (
+            MenuProposalStatus.INFO, TrackRole.PLAY_ALL, None, "00016.mpls, part 1 of 3",
+            "plays the episodes back to back",
+        ),
+        (2, "Play All"): (
+            MenuProposalStatus.INFO, TrackRole.PLAY_ALL, None, "00016.mpls, part 2 of 3",
+            "plays the episodes back to back",
+        ),
+        (3, "Play All"): (
+            MenuProposalStatus.INFO, TrackRole.PLAY_ALL, None, "00016.mpls, part 3 of 3",
+            "plays the episodes back to back",
+        ),
+    }  # fmt: skip
+
+
+async def test_a_menu_that_jumps_into_a_split_playlist() -> None:
+    db, job = _db(_track(1), _track(2), _track(3), _track(9))
+    job.metadata_json = {"scan_result": {"titles": _SPLIT}}
+    preview = {
+        **_preview(
+            ("5", _button("5", 1, "Trailer 1", _plays("00016"))),
+            ("5", _button("5", 2, "Trailer 5", _plays("00016", 4 * 60 * T))),
+        ),
+        "playlists": _TRAILERS,
+    }
+    rows = {r.label: (r.scan_title, r.name, r.plays) for r in await make_proposals(db, job, preview)}  # type: ignore[arg-type]
+    # The title of the clip it starts in when there is one; else the part it starts in, unnumbered.
+    assert rows == {"Trailer 1": (9, "Trailer 1", "00016.mpls"), "Trailer 5": (2, "Trailer 5", "00016.mpls from 4:00")}

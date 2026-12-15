@@ -7,7 +7,9 @@ into a `menu_proposals` row:
 1. **Which track.** A Blu-ray playlist matches the scan title whose segment map (`TINFO 26`, the clip list) is the
    playlist's clip list, the one MakeMKV named after it first. A button that starts a playlist of several clips
    anywhere but a "Play All" (an episode button playing the play-all from its mark) matches the title of the one
-   clip it starts in (ledger T46). A DVD title matches the scan title with that title number (`TINFO 24`). No title
+   clip it starts in (ledger T46). A playlist no title covers whole, that MakeMKV split into titles of consecutive
+   clips ("00016.mpls", "00016.mpls(1)", ...), links to every part: a row each, the name numbered by part (plan
+   2026-12-10 C4); a play that starts partway links to the part it starts in. A DVD title matches the scan title with that title number (`TINFO 24`). No title
    in the scan: "not ripped". A title the job has no track for (one under the rip's minimum length) gets one,
    left out and kept whatever its length (`any_length`), so it can be ticked in the job's title table.
 2. **Role and name from the label.** "Play All" is a play-all. A title identity numbered as an episode is checked,
@@ -189,6 +191,46 @@ def match_bd(
     return whole
 
 
+def _next_part(titles: list[dict[str, Any]], name: str | None, rest: list[int]) -> tuple[int, int] | None:
+    """The title whose clips start `rest`, and how many clips it takes: the longest run, then one named after the
+    playlist. None when no title does."""
+    fits = [t for t in titles if title_clips(t) and rest[: len(title_clips(t))] == title_clips(t)]
+    if not fits:
+        return None
+    named = f"{name}.mpls"
+    best = max(fits, key=lambda t: (len(title_clips(t)), str(t.get("source_playlist") or "").startswith(named)))
+    return int(best["index"]), len(title_clips(best))
+
+
+def split_parts(titles: list[dict[str, Any]], name: str | None, clips: list[int]) -> list[tuple[int, int]]:
+    """The titles MakeMKV split a playlist into, in order, as (title index, first item): titles of consecutive runs of
+    its clips that together cover it. [] when they don't, or when one title is the whole playlist."""
+    parts: list[tuple[int, int]] = []
+    pos = 0
+    while pos < len(clips):
+        found = _next_part(titles, name, clips[pos:])
+        if found is None:
+            return []
+        parts.append((found[0], pos))
+        pos += found[1]
+    return parts if len(parts) > 1 else []
+
+
+def parts_played(playlists: dict[str, Any], titles: list[dict[str, Any]], outcome: dict[str, Any]) -> list[int]:
+    """The parts of a split playlist a Blu-ray button plays: all of them from the start, else the part the play
+    starts in. [] when the playlist isn't split (or the play starts past its end)."""
+    name = outcome.get("playlist")
+    parts = split_parts(titles, name, playlist_clips(playlists, name))
+    if not parts:
+        return []
+    i = _item_at((playlists.get(name or "") or {}).get("items") or [], int(outcome.get("start") or 0))
+    if i is None:
+        return []
+    if i == 0:
+        return [index for index, _ in parts]
+    return [next(index for index, first in reversed(parts) if first <= i)]
+
+
 def match_dvd(titles: list[dict[str, Any]], outcome: dict[str, Any]) -> int | None:
     for t in titles:
         if t.get("original_title_id") is not None and int(t["original_title_id"]) == int(outcome.get("title") or 0):
@@ -228,6 +270,7 @@ class Resolved:
     index: int | None
     title_key: str
     audio: tuple[int, ...] = ()
+    part: tuple[int, int] | None = None  # (part, parts) of a split playlist the button plays all of
 
     @property
     def key(self) -> str:
@@ -267,6 +310,28 @@ def resolve(
         index = match_bd(playlists, scan, b.outcome, b.label, jumped)
     track = titles_by_ref.get(str(index)) if index is not None else None
     return Resolved(b, track, index, _title_key(b, track, index))
+
+
+def resolve_all(
+    b: Button,
+    scan: list[dict[str, Any]],
+    playlists: dict[str, Any],
+    jumped: frozenset[str],
+    titles_by_ref: dict[str, Track],
+) -> list[Resolved]:
+    """What a button plays: one title, or each part of a playlist MakeMKV split (`parts_played`). The parts come
+    before the title of the clip a play starts in, unless the menu jumps into the playlist (a play-all of episodes,
+    `match_bd`) and that title exists."""
+    one = resolve(b, scan, playlists, jumped, titles_by_ref)
+    if b.outcome.get("kind") != "plays" or (one.index is not None and b.outcome.get("playlist") in jumped):
+        return [one]
+    parts = parts_played(playlists, scan, b.outcome)
+    out: list[Resolved] = []
+    for k, index in enumerate(parts, start=1):
+        track = titles_by_ref.get(str(index))
+        part = (k, len(parts)) if len(parts) > 1 else None
+        out.append(Resolved(b, track, index, _title_key(b, track, index), part=part))
+    return out or [one]
 
 
 def playlist_names(resolved: list[Resolved], scan: list[dict[str, Any]]) -> set[str]:
@@ -439,6 +504,14 @@ def _menu_copy(task: TranscodeTask | None) -> Path | None:
     return Path(task.output_path).parent if task is not None and task.output_path else None
 
 
+def _with_part(row: MenuProposal, part: tuple[int, int] | None) -> MenuProposal:
+    """A row for one part of a split playlist: the part's number on its name, and which part it plays."""
+    if part is not None:
+        row.plays = f"{row.plays}, part {part[0]} of {part[1]}"
+        row.name = f"{row.name} {part[0]}" if row.name else row.name
+    return row
+
+
 async def _row(
     db: AsyncSession, job: Job, task: TranscodeTask | None, r: Resolved, chapter_of: bool, main_id: str | None
 ) -> MenuProposal:
@@ -452,7 +525,7 @@ async def _row(
         db.add(track)
         await db.flush()
     main = track is not None and track.id == main_id
-    return _proposal(job, task, r.button, track, r.index, chapter_of, main)
+    return _with_part(_proposal(job, task, r.button, track, r.index, chapter_of, main), r.part)
 
 
 async def make_proposals(
@@ -471,7 +544,7 @@ async def make_proposals(
         if old.status in undecided:
             await db.delete(old)
 
-    resolved = [resolve(b, scan, playlists, jumped, titles_by_ref) for b in buttons_of(preview)]
+    resolved = [r for b in buttons_of(preview) for r in resolve_all(b, scan, playlists, jumped, titles_by_ref)]
     menu_dir = _menu_copy(task)
     if menu_dir is not None:
         audio_of = read_audio_of(menu_dir, playlist_names(resolved, scan))
