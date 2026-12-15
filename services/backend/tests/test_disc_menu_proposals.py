@@ -19,6 +19,7 @@ from arm_backend.disc_menus.proposals import (  # noqa: E402
     clean_label,
     jumped_into,
     lead_number,
+    main_feature,
     make_proposals,
     match_bd,
     match_dvd,
@@ -31,6 +32,7 @@ from arm_backend.disc_menus.proposals import (  # noqa: E402
 from arm_common import (  # noqa: E402
     DiscType,
     Job,
+    MediaType,
     MenuProposal,
     MenuProposalStatus,
     Track,
@@ -412,7 +414,7 @@ def _menu_task(tmp_path: Path) -> TranscodeTask:
 
 
 async def test_a_commentary_button_names_no_title(tmp_path: Path) -> None:
-    db, job = _db(_track(0))
+    db, job = _db(_track(0), _track(1, expected_duration_seconds=197))
     job.metadata_json = {"scan_result": {"titles": _SG_TITLES}}
     preview = _sg(
         ("1", _button("1", 10, "Play Movie", _plays("00001"), 0.545)),
@@ -455,3 +457,40 @@ def test_with_audio_versions_leaves_other_buttons_alone() -> None:
     assert [r.audio for r in out] == [(), (), (0x1102,)]
     assert [r.names_title for r in out] == [True, True, False]
     assert out[2].key == "audio:title:0:00015"
+
+
+async def test_a_movie_s_main_feature_is_confirmed_not_named(tmp_path: Path) -> None:
+    db, job = _db(_track(0, expected_duration_seconds=5402), _track(1, expected_duration_seconds=197))
+    job.media_type = MediaType.MOVIE
+    job.metadata_json = {"scan_result": {"titles": _SG_TITLES}}
+    preview = _sg(
+        ("1", _button("1", 10, "Play Mouie", _plays("00001"), 0.545)),
+        ("3", _button("3", 25, "一", _plays("00001"), 0.852)),
+        ("3", _button("3", 26, "中", _plays("00001", 430 * T), 0.174)),
+        ("4", _button("4", 11, "U.S. Commentary", _plays("00015"), 0.778)),
+        ("4", _button("4", 12, "Trailer", _plays("00016"), 0.42)),
+    )
+    rows = await make_proposals(db, job, preview, _menu_task(tmp_path))  # type: ignore[arg-type]
+    got = {r.label: (r.status, r.track_id, r.role, r.name, r.note) for r in rows}
+    assert got == {
+        "Play Mouie": (MenuProposalStatus.INFO, "trk_0", TrackRole.MAIN, None, "confirms the main feature"),
+        "U.S. Commentary": (
+            MenuProposalStatus.INFO, "trk_0", None, None, "an audio track of title 0 (stream 0x1102)"
+        ),
+        "Trailer": (MenuProposalStatus.PROPOSED, "trk_1", TrackRole.TRAILER, "Trailer", None),
+    }  # fmt: skip
+
+
+def test_main_feature() -> None:
+    job = Job(id=JOB, disc_type=DiscType.BLURAY, title="Film", media_type=MediaType.MOVIE)
+    movie = _track(0, expected_duration_seconds=5402)
+    trailer = _track(1, expected_duration_seconds=197)
+    play_all = _track(2, expected_duration_seconds=9000, role=TrackRole.PLAY_ALL)
+    menu = Track(id="trk_m", job_id=JOB, kind=TrackKind.DISC_MENU, index=9, status=TrackStatus.DONE, attempts=0)
+    assert main_feature(job, [trailer, movie, play_all, menu]) == "trk_0"
+    # The title the identity marked main, whatever its length.
+    assert main_feature(job, [movie, _track(1, expected_duration_seconds=197, role=TrackRole.MAIN)]) == "trk_1"
+    # No length known, or not a movie.
+    assert main_feature(job, [_track(0), menu]) is None
+    job.media_type = MediaType.TV
+    assert main_feature(job, [movie]) is None

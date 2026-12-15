@@ -11,7 +11,8 @@ into a `menu_proposals` row:
    in the scan: "not ripped". A title the job has no track for (one under the rip's minimum length) gets one,
    left out and kept whatever its length (`any_length`), so it can be ticked in the job's title table.
 2. **Role and name from the label.** "Play All" is a play-all. A title identity numbered as an episode is checked,
-   never renamed: the label's number confirms it or the mismatch is noted. Otherwise keywords pick the role
+   never renamed: the label's number confirms it or the mismatch is noted. A movie job's main feature (the title
+   marked main, else the longest) is never renamed either: its button confirms it, whatever the label reads. Otherwise keywords pick the role
    (trailer, promo, PV, CM, teaser: `trailer`; opening, ending, OP, ED, creditless, textless: `other`; special,
    OVA, OAD: `special`; preview: `extra`), then a label that names an episode is a `special` (B2a), and anything
    else is an `extra`. The cleaned label is the name.
@@ -31,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,7 @@ from arm_backend.disc_menus.audio_versions import AudioOf, alternate_audio, audi
 from arm_backend.track_selection import video_track
 from arm_common import (
     Job,
+    MediaType,
     MenuProposal,
     MenuProposalStatus,
     Track,
@@ -356,22 +359,48 @@ def _audio_row(job: Job, task: TranscodeTask | None, r: Resolved) -> MenuProposa
     return row
 
 
+def episode_note(label: str, have: int | None) -> str:
+    """What an episode button's label says about the episode number the identity gave its title."""
+    n = lead_number(label)
+    if n is None or have is None:
+        return "an episode button"
+    if n == have:
+        return f"confirms episode {have}"
+    return f"identity has episode {have}, the menu says {n}"
+
+
+def main_feature(job: Job, tracks: Sequence[Track]) -> str | None:
+    """A movie job's main feature, the title no menu button renames: the title the identity marked main, else the
+    longest title (a play-all aside). None for any other job."""
+    if job.media_type != MediaType.MOVIE:
+        return None
+    videos = [t for t in tracks if t.kind == TrackKind.VIDEO_TITLE and t.role != TrackRole.PLAY_ALL]
+    marked = [t for t in videos if t.role == TrackRole.MAIN]
+    if marked:
+        return marked[0].id
+    timed = [t for t in videos if t.expected_duration_seconds]
+    return max(timed, key=lambda t: t.expected_duration_seconds or 0).id if timed else None
+
+
 def _proposal(
-    job: Job, task: TranscodeTask | None, b: Button, track: Track | None, index: int | None, chapter_of: bool
+    job: Job,
+    task: TranscodeTask | None,
+    b: Button,
+    track: Track | None,
+    index: int | None,
+    chapter_of: bool,
+    main: bool = False,
 ) -> MenuProposal:
+    """The row of a title's naming button. `main`: the title is the movie job's main feature."""
     row = _info_row(job, task, b, track, index)
     if PLAY_ALL.search(b.label):
         row.role, row.note = TrackRole.PLAY_ALL, "plays the episodes back to back"
         return row
     if track is not None and track.role == TrackRole.EPISODE:
-        n, have = lead_number(b.label), track.episode_number
-        row.role = TrackRole.EPISODE
-        if n is None or have is None:
-            row.note = "an episode button"
-        elif n == have:
-            row.note = f"confirms episode {have}"
-        else:
-            row.note = f"identity has episode {have}, the menu says {n}"
+        row.role, row.note = TrackRole.EPISODE, episode_note(b.label, track.episode_number)
+        return row
+    if main:
+        row.role, row.note = TrackRole.MAIN, "confirms the main feature"
         return row
     row.role, row.name = role_of(b.label), b.label
     if row.role == TrackRole.SPECIAL:
@@ -410,9 +439,11 @@ def _menu_copy(task: TranscodeTask | None) -> Path | None:
     return Path(task.output_path).parent if task is not None and task.output_path else None
 
 
-async def _row(db: AsyncSession, job: Job, task: TranscodeTask | None, r: Resolved, chapter_of: bool) -> MenuProposal:
+async def _row(
+    db: AsyncSession, job: Job, task: TranscodeTask | None, r: Resolved, chapter_of: bool, main_id: str | None
+) -> MenuProposal:
     """The row a title's naming button makes. A title the job has no track for gets one, unless the button only
-    plays a chapter of it, or doesn't name it."""
+    plays a chapter of it, or doesn't name it. `main_id`: the movie job's main feature (`main_feature`)."""
     if r.audio:
         return _audio_row(job, task, r)
     track = r.track
@@ -420,7 +451,8 @@ async def _row(db: AsyncSession, job: Job, task: TranscodeTask | None, r: Resolv
         track = _menu_title_track(job, r.index)
         db.add(track)
         await db.flush()
-    return _proposal(job, task, r.button, track, r.index, chapter_of)
+    main = track is not None and track.id == main_id
+    return _proposal(job, task, r.button, track, r.index, chapter_of, main)
 
 
 async def make_proposals(
@@ -446,12 +478,13 @@ async def make_proposals(
         resolved = with_audio_versions(resolved, scan, playlists, audio_of)
     scenes = scene_buttons(resolved)
     chapters = dvd_chapters(resolved)
+    main_id = main_feature(job, tracks)
     rows: list[MenuProposal] = []
     for r in best_buttons(resolved, scenes).values():
         if r.names_title and r.track is not None and r.track.id in decided_tracks:
             continue
         chapter_of = len(chapters.get(r.key, set())) > 1 or r.ref in scenes
-        row = await _row(db, job, task, r, chapter_of)
+        row = await _row(db, job, task, r, chapter_of, main_id)
         db.add(row)
         rows.append(row)
     await db.flush()
