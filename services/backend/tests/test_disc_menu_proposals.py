@@ -24,7 +24,9 @@ from arm_backend.disc_menus.proposals import (  # noqa: E402
     match_dvd,
     plays_text,
     read_preview,
+    resolve,
     role_of,
+    with_audio_versions,
 )
 from arm_common import (  # noqa: E402
     DiscType,
@@ -35,7 +37,9 @@ from arm_common import (  # noqa: E402
     TrackKind,
     TrackRole,
     TrackStatus,
+    TranscodeTask,
 )
+from tests import _disc_menu_builders as builders  # noqa: E402
 from tests._fakes import FakeSession  # noqa: E402
 
 JOB = "job_01JZXR7K3M5Q8N4VWA00000001"
@@ -342,6 +346,7 @@ async def test_no_scan_means_nothing_is_ripped() -> None:
 _SG_PLAYLISTS = {
     "00001": {"items": [{"clip": "00033", "in": 0, "out": 5400 * T}, {"clip": "00036", "in": 0, "out": 94 * T}],
               "marks": []},
+    "00015": {"items": [{"clip": "00033", "in": 0, "out": 5400 * T}], "marks": []},
     "00016": {"items": [{"clip": "00019", "in": 0, "out": 120 * T}], "marks": []},
 }  # fmt: skip
 _SG_TITLES = [
@@ -390,3 +395,63 @@ async def test_only_scene_buttons_play_a_title_and_a_repeat_start_is_no_scene() 
         "Scene 2", MenuProposalStatus.INFO, "a chapter of this title"
     )  # fmt: skip
     assert (rows["trk_1"].label, rows["trk_1"].status) == ("Bande-annonce", MenuProposalStatus.PROPOSED)
+
+
+def _menu_task(tmp_path: Path) -> TranscodeTask:
+    """A preview task over a menu copy whose movie playlist 00029 has three audio streams, the commentary playlist
+    00015 the commentary stream alone, and "Play Movie"'s 00001 two."""
+    folder = tmp_path / "menu" / "BDMV" / "PLAYLIST"
+    folder.mkdir(parents=True)
+    eng, jpn, comm = (0x1100, 0x83, "eng"), (0x1101, 0x83, "jpn"), (0x1102, 0x83, "eng")
+    (folder / "00029.mpls").write_bytes(builders.mpls([("00033", 0, 100)], audio=(eng, jpn, comm)))
+    (folder / "00015.mpls").write_bytes(builders.mpls([("00033", 0, 100)], audio=(comm,)))
+    (folder / "00001.mpls").write_bytes(builders.mpls([("00033", 0, 100), ("00036", 0, 10)], audio=(eng, jpn)))
+    return TranscodeTask(
+        id="txt_p", session_application_id="sap_x", source_track_id="trk_m", output_path=str(tmp_path / "menu/preview")
+    )
+
+
+async def test_a_commentary_button_names_no_title(tmp_path: Path) -> None:
+    db, job = _db(_track(0))
+    job.metadata_json = {"scan_result": {"titles": _SG_TITLES}}
+    preview = _sg(
+        ("1", _button("1", 10, "Play Movie", _plays("00001"), 0.545)),
+        ("4", _button("4", 11, "U.S. Commentary", _plays("00015"), 0.778)),
+    )
+    task = _menu_task(tmp_path)
+    rows = await make_proposals(db, job, preview, task)  # type: ignore[arg-type]
+    got = {r.label: (r.status, r.track_id, r.scan_title, r.role, r.name, r.note) for r in rows}
+    assert got == {
+        "Play Movie": (MenuProposalStatus.PROPOSED, "trk_0", 0, TrackRole.EXTRA, "Play Movie", None),
+        "U.S. Commentary": (
+            MenuProposalStatus.INFO, "trk_0", 0, None, None, "an audio track of title 0 (stream 0x1102)"
+        ),
+    }  # fmt: skip
+    # Once the title's name is decided, the commentary's row still says what it plays.
+    next(r for r in rows if r.label == "Play Movie").status = MenuProposalStatus.REJECTED
+    [row] = await make_proposals(db, job, preview, task)  # type: ignore[arg-type]
+    assert row.label == "U.S. Commentary"
+    # Without the menu copy's playlists, the commentary is just another button for the title, whose name is decided.
+    assert await make_proposals(db, job, preview) == []  # type: ignore[arg-type]
+
+
+async def test_a_commentary_of_a_title_with_no_track_makes_none(tmp_path: Path) -> None:
+    db, job = _db(_track(1))
+    job.metadata_json = {"scan_result": {"titles": _SG_TITLES}}
+    preview = _sg(("4", _button("4", 11, "U.S. Commentary", _plays("00015"))))
+    [row] = await make_proposals(db, job, preview, _menu_task(tmp_path))  # type: ignore[arg-type]
+    assert (row.track_id, row.scan_title, row.note) == (None, 0, "an audio track of title 0 (stream 0x1102)")
+    assert [t.index for t in db.rows["tracks"]] == [1]
+
+
+def test_with_audio_versions_leaves_other_buttons_alone() -> None:
+    from arm_backend.disc_menus.proposals import Button
+
+    scan = _SG_TITLES + [{"index": 4, "original_title_id": 2}]
+    dvd = resolve(Button("1", 1, "Interview", 0.9, {"kind": "plays_title", "title": 2}), scan, {}, frozenset(), {})
+    lost = resolve(Button("1", 2, "Gone", 0.9, _plays("00099")), scan, _SG_PLAYLISTS, frozenset(), {})
+    movie = resolve(Button("1", 3, "Commentary", 0.9, _plays("00015")), scan, _SG_PLAYLISTS, frozenset(), {})
+    out = with_audio_versions([dvd, lost, movie], scan, _SG_PLAYLISTS, {"00015": (0x1102,), "00029": (1, 2, 0x1102)})
+    assert [r.audio for r in out] == [(), (), (0x1102,)]
+    assert [r.names_title for r in out] == [True, True, False]
+    assert out[2].key == "audio:title:0:00015"

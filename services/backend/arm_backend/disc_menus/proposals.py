@@ -17,7 +17,9 @@ into a `menu_proposals` row:
    else is an `extra`. The cleaned label is the name.
 3. **One row per title.** Several buttons (pages, languages) for one title keep the best-read label. On a Blu-ray, a
    page whose buttons start one title at two or more points is a scene selection: its buttons for that title are
-   chapter buttons, which name the title only when no other button plays it, and then only as `info`.
+   chapter buttons, which name the title only when no other button plays it, and then only as `info`. A button that
+   plays the title through another playlist with fewer audio streams (a commentary) never names it: it gets its own
+   `info` row (`audio_versions`).
 
 Rows for bonus titles are `proposed`, left-out ones included; episodes, play-alls, chapters and titles the scan
 doesn't have are `info`. Re-running a preview replaces the `proposed` and `info` rows and leaves the owner's
@@ -29,13 +31,14 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from arm_backend.disc_menus.audio_versions import AudioOf, alternate_audio, audio_note, read_audio_of, source_name
 from arm_backend.track_selection import video_track
 from arm_common import (
     Job,
@@ -214,17 +217,25 @@ def buttons_of(preview: dict[str, Any]) -> list[Button]:
 @dataclass(frozen=True)
 class Resolved:
     """A button and the title it plays. `title_key` groups the buttons of one title (a track, a scan title with no
-    track, or a play the scan has no title for); `key` keeps a "Play All" button apart from its title's other
-    buttons."""
+    track, or a play the scan has no title for); `key` keeps a "Play All" button, and one that plays the title with
+    other audio (`audio`, the PIDs it plays), apart from its title's other buttons."""
 
     button: Button
     track: Track | None
     index: int | None
     title_key: str
+    audio: tuple[int, ...] = ()
 
     @property
     def key(self) -> str:
+        if self.audio:
+            return f"audio:{self.title_key}:{self.button.outcome.get('playlist')}"
         return f"play_all:{self.title_key}" if PLAY_ALL.search(self.button.label) else self.title_key
+
+    @property
+    def names_title(self) -> bool:
+        """Whether the row this button makes can name its title (a play-all or audio row never does)."""
+        return not self.audio and not PLAY_ALL.search(self.button.label)
 
     @property
     def ref(self) -> tuple[str, int]:
@@ -253,6 +264,30 @@ def resolve(
         index = match_bd(playlists, scan, b.outcome, b.label, jumped)
     track = titles_by_ref.get(str(index)) if index is not None else None
     return Resolved(b, track, index, _title_key(b, track, index))
+
+
+def playlist_names(resolved: list[Resolved], scan: list[dict[str, Any]]) -> set[str]:
+    """The playlists whose audio decides an audio version: those Blu-ray buttons play and those titles came from."""
+    played = {str(r.button.outcome.get("playlist")) for r in resolved if r.button.outcome.get("kind") == "plays"}
+    return played | {name for name in map(source_name, scan) if name is not None}
+
+
+def with_audio_versions(
+    resolved: list[Resolved], scan: list[dict[str, Any]], playlists: dict[str, Any], audio_of: AudioOf
+) -> list[Resolved]:
+    """`resolved`, each button that plays its title with other audio marked with the PIDs it plays."""
+    by_index = {t.get("index"): t for t in scan}
+    out: list[Resolved] = []
+    for r in resolved:
+        title = by_index.get(r.index) if r.button.outcome.get("kind") == "plays" else None
+        name = str(r.button.outcome.get("playlist"))
+        pids = (
+            alternate_audio(name, playlist_clips(playlists, name), title, title_clips(title), audio_of)
+            if title
+            else None
+        )
+        out.append(replace(r, audio=pids) if pids else r)
+    return out
 
 
 def scene_buttons(resolved: list[Resolved]) -> frozenset[tuple[str, int]]:
@@ -298,10 +333,9 @@ def _not_ripped(job: Job, index: int | None) -> str:
     return "not ripped"
 
 
-def _proposal(
-    job: Job, task: TranscodeTask | None, b: Button, track: Track | None, index: int | None, chapter_of: bool
-) -> MenuProposal:
-    row = MenuProposal(
+def _info_row(job: Job, task: TranscodeTask | None, b: Button, track: Track | None, index: int | None) -> MenuProposal:
+    """An `info` row for a button, with no role or name yet."""
+    return MenuProposal(
         job_id=job.id,
         track_id=track.id if track is not None else None,
         scan_title=index,
@@ -313,6 +347,19 @@ def _proposal(
         plays=plays_text(b.outcome),
         status=MenuProposalStatus.INFO,
     )
+
+
+def _audio_row(job: Job, task: TranscodeTask | None, r: Resolved) -> MenuProposal:
+    """The `info` row of a button that plays its title with other audio."""
+    row = _info_row(job, task, r.button, r.track, r.index)
+    row.note = audio_note(r.index, r.audio)
+    return row
+
+
+def _proposal(
+    job: Job, task: TranscodeTask | None, b: Button, track: Track | None, index: int | None, chapter_of: bool
+) -> MenuProposal:
+    row = _info_row(job, task, b, track, index)
     if PLAY_ALL.search(b.label):
         row.role, row.note = TrackRole.PLAY_ALL, "plays the episodes back to back"
         return row
@@ -358,6 +405,24 @@ def _menu_title_track(job: Job, index: int) -> Track:
     return track
 
 
+def _menu_copy(task: TranscodeTask | None) -> Path | None:
+    """The menu copy a preview task read: its output folder's parent (`<job raw>/menu/preview/`)."""
+    return Path(task.output_path).parent if task is not None and task.output_path else None
+
+
+async def _row(db: AsyncSession, job: Job, task: TranscodeTask | None, r: Resolved, chapter_of: bool) -> MenuProposal:
+    """The row a title's naming button makes. A title the job has no track for gets one, unless the button only
+    plays a chapter of it, or doesn't name it."""
+    if r.audio:
+        return _audio_row(job, task, r)
+    track = r.track
+    if track is None and r.index is not None and not chapter_of and r.names_title:
+        track = _menu_title_track(job, r.index)
+        db.add(track)
+        await db.flush()
+    return _proposal(job, task, r.button, track, r.index, chapter_of)
+
+
 async def make_proposals(
     db: AsyncSession, job: Job, preview: dict[str, Any], task: TranscodeTask | None = None
 ) -> list[MenuProposal]:
@@ -375,20 +440,18 @@ async def make_proposals(
             await db.delete(old)
 
     resolved = [resolve(b, scan, playlists, jumped, titles_by_ref) for b in buttons_of(preview)]
+    menu_dir = _menu_copy(task)
+    if menu_dir is not None:
+        audio_of = read_audio_of(menu_dir, playlist_names(resolved, scan))
+        resolved = with_audio_versions(resolved, scan, playlists, audio_of)
     scenes = scene_buttons(resolved)
     chapters = dvd_chapters(resolved)
-    best = best_buttons(resolved, scenes)
     rows: list[MenuProposal] = []
-    for key, r in best.items():
-        b, track, index = r.button, r.track, r.index
-        if track is not None and track.id in decided_tracks and not key.startswith("play_all:"):
+    for r in best_buttons(resolved, scenes).values():
+        if r.names_title and r.track is not None and r.track.id in decided_tracks:
             continue
-        chapter_of = len(chapters.get(key, set())) > 1 or r.ref in scenes
-        if track is None and index is not None and not chapter_of and not key.startswith("play_all:"):
-            track = _menu_title_track(job, index)
-            db.add(track)
-            await db.flush()
-        row = _proposal(job, task, b, track, index, chapter_of)
+        chapter_of = len(chapters.get(r.key, set())) > 1 or r.ref in scenes
+        row = await _row(db, job, task, r, chapter_of)
         db.add(row)
         rows.append(row)
     await db.flush()
