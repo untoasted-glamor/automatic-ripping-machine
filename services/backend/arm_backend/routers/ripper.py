@@ -20,6 +20,7 @@ from arm_backend.auth import (
 )
 from arm_backend.auto_session import fan_out_retried_tracks
 from arm_backend.backup_hold import settle_backup
+from arm_backend.rip_counts import count_rip
 from arm_backend.session_drain import after_rip, cancel_parked_applications
 from arm_backend.crash_recovery import reset_job_for_recovery
 from arm_backend.db import get_session
@@ -1156,13 +1157,10 @@ async def rip_complete(
     done = sum(1 for t in tracks if t.status == TrackStatus.DONE)
     failed = sum(1 for t in tracks if t.status == TrackStatus.FAILED) + int(menu_failed)
     total = len(tracks)
-    # What the operator is told counts kept tracks only: an excluded track is
-    # skipped, not missing, so "9/10 tracks" for a clean rip would read like a
-    # failure. The job status below still comes from every track's outcome.
-    kept = [t for t in tracks if not t.excluded]
-    kept_done = sum(1 for t in kept if t.status == TrackStatus.DONE)
-    kept_failed = sum(1 for t in kept if t.status == TrackStatus.FAILED)
-    skipped = total - len(kept)
+    # What the operator is told covers the whole job (`rip_counts`): every
+    # title ever ticked or ripped, not only this pass's. The job status below
+    # still comes from every track's outcome.
+    counts = count_rip(all_tracks)
 
     if total == 0 or done == 0:
         job.status = JobStatus.FAILED
@@ -1193,10 +1191,10 @@ async def rip_complete(
         "rip-complete job_id=%s status=%s done=%d failed=%d total=%d skipped=%d",
         job.id,
         job.status.value,
-        kept_done,
-        kept_failed,
-        len(kept),
-        skipped,
+        counts.done,
+        counts.failed,
+        counts.total,
+        counts.skipped,
     )
 
     event_type = {
@@ -1212,10 +1210,7 @@ async def rip_complete(
             "job_id": job.id,
             "drive_id": job.drive_id,
             "status": job.status.value,
-            "tracks_done": kept_done,
-            "tracks_failed": kept_failed,
-            "tracks_total": len(kept),
-            "tracks_skipped": skipped,
+            **counts.as_event_payload(),
         },
         job_id=job.id,
         session=session,

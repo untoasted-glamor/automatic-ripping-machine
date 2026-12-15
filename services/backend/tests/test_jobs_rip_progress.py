@@ -79,6 +79,7 @@ def _make_track(track_id: str, *, job_id: str, index: int, status: TrackStatus) 
         index=index,
         source_ref=str(index),
         status=status,
+        attempts=0,
     )
 
 
@@ -117,9 +118,10 @@ def test_ripping_job_with_in_progress_track_returns_summary(signing_key: bytes, 
     }
 
 
-def test_ripping_job_counts_kept_tracks_only(signing_key: bytes) -> None:
-    """Excluded tracks are skipped, so they're left out of the totals and of the
-    in-progress track's position: excluded 0 and 2 → index 3 is the 2nd kept."""
+def test_ripping_job_counts_the_whole_job(signing_key: bytes) -> None:
+    """A title never ticked is skipped, so it's left out of the totals and of the
+    in-progress track's position; an unticked title that already ripped still
+    counts: excluded 0 (never ripped) and 2 (done) -> index 3 is the 3rd counted."""
     job_id = "job_01JZXR7K3M5Q8N4VWA00000002"
     db = FakeSession()
     _seed_admin(db)
@@ -138,11 +140,11 @@ def test_ripping_job_counts_kept_tracks_only(signing_key: bytes) -> None:
         r = client.get("/api/jobs", headers=_auth(token))
     assert r.status_code == 200
     assert r.json()[0]["rip_progress"] == {
-        "tracks_total": 3,
-        "tracks_done": 1,
+        "tracks_total": 4,
+        "tracks_done": 2,
         "tracks_failed": 0,
         "current_track_id": "trk_3",
-        "current_track_index": 2,
+        "current_track_index": 3,
     }
 
 

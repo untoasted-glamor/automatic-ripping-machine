@@ -10,6 +10,7 @@ from sqlmodel import col, select
 from arm_backend.choose_titles import backs_up_first, drive_of, redoes_first_pass
 from arm_backend.config import settings
 from arm_backend.raw_backup import describe_backup
+from arm_backend.rip_counts import counted_titles
 from arm_backend.subtitle_ocr_tasks import job_subtitle_ocr_view
 from arm_common import (
     DiscFingerprint,
@@ -33,23 +34,22 @@ from arm_common.schemas import (
     TranscodeProgressSummary,
 )
 from arm_common.schemas.job_metadata import previously_ripped_job_id
-from arm_common.tracks import is_title
 
 
 def _summarize_rip_progress(tracks: list[Track]) -> RipProgressSummary:
     """Aggregate `tracks` (one job's worth) into a `RipProgressSummary`.
 
-    Only kept tracks count: an excluded track is skipped (never transcoded),
-    so counting it would leave the totals short of `tracks_total` whenever
-    its title fails or isn't produced ("9 / 10").
+    The titles counted are the whole job's (`rip_counts.counted_titles`):
+    every title ever ticked or ripped, so a retry of one title on a disc with
+    five ripped reads "5 / 6", while a title never ticked is left out.
 
-    `current_track_index` is the 1-based ordinal among kept tracks sorted
+    `current_track_index` is the 1-based ordinal among counted titles sorted
     by `Track.index` of the row in `IN_PROGRESS`. The dispatcher transitions
     one track at a time, so at most one is `IN_PROGRESS` per job; if more
     than one ever appeared (e.g. mid-rewrite of the dispatcher) we'd pick
     the lowest-index one as a sane default.
     """
-    sorted_tracks = sorted((t for t in tracks if not t.excluded and is_title(t)), key=lambda t: t.index)
+    sorted_tracks = sorted(counted_titles(tracks), key=lambda t: t.index)
     done = sum(1 for t in sorted_tracks if t.status == TrackStatus.DONE)
     failed = sum(1 for t in sorted_tracks if t.status == TrackStatus.FAILED)
     current_track_id: str | None = None

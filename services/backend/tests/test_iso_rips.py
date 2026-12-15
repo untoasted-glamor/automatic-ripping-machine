@@ -471,10 +471,19 @@ async def test_sweep_fails_unfinished_job_and_retires() -> None:
     job = _job("job_1", "drv_iso1", JobStatus.RIPPING)
     db.rows["jobs"] = [job]
     db.rows["tracks"] = [
-        Track(job_id="job_1", kind=TrackKind.VIDEO_TITLE, index=0, source_ref="0", status=TrackStatus.DONE),
-        Track(job_id="job_1", kind=TrackKind.VIDEO_TITLE, index=1, source_ref="1", status=TrackStatus.FAILED),
-        Track(job_id="job_1", kind=TrackKind.VIDEO_TITLE, index=2, source_ref="2", status=TrackStatus.IN_PROGRESS),
-        # Excluded: counted as skipped, like rip_complete counts it.
+        Track(job_id="job_1", kind=TrackKind.VIDEO_TITLE, index=0, source_ref="0", status=TrackStatus.DONE, attempts=1),
+        Track(
+            job_id="job_1", kind=TrackKind.VIDEO_TITLE, index=1, source_ref="1", status=TrackStatus.FAILED, attempts=1
+        ),
+        Track(
+            job_id="job_1",
+            kind=TrackKind.VIDEO_TITLE,
+            index=2,
+            source_ref="2",
+            status=TrackStatus.IN_PROGRESS,
+            attempts=1,
+        ),
+        # Never ticked: counted as skipped, like rip_complete counts it.
         Track(
             job_id="job_1",
             kind=TrackKind.VIDEO_TITLE,
@@ -482,6 +491,7 @@ async def test_sweep_fails_unfinished_job_and_retires() -> None:
             source_ref="3",
             status=TrackStatus.QUEUED,
             excluded=True,
+            attempts=0,
         ),
         Track(job_id="job_other", kind=TrackKind.VIDEO_TITLE, index=0, source_ref="0", status=TrackStatus.DONE),
     ]

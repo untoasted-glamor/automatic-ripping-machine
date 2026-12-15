@@ -324,8 +324,9 @@ def test_ticking_the_menu_mid_rip_names_it() -> None:
 
 
 def test_summarize_rip_progress_counts_titles_only() -> None:
+    # The three titles all count (title 2 is unticked but failed, so ever ticked); the menu doesn't.
     progress = _summarize_rip_progress([_menu(TrackStatus.IN_PROGRESS), *_db().rows["tracks"]])
-    assert progress.tracks_total == 2 and progress.current_track_id is None
+    assert progress.tracks_total == 3 and progress.current_track_id is None
 
 
 # --- crash recovery, ISO watchdog, identity ------------------------------------------------------
@@ -349,7 +350,8 @@ async def test_an_iso_rip_that_stops_counts_titles_only() -> None:
     db.rows["tracks"].append(_menu(TrackStatus.SKIPPED, excluded=True))
     await _fail_job(db, hub, db.rows["jobs"][0])
     payload = hub.events[0]["payload"]
-    assert (payload["tracks_total"], payload["tracks_skipped"]) == (2, 1)
+    # The three titles count (title 2 failed before it was unticked); the skipped menu is in neither number.
+    assert (payload["tracks_total"], payload["tracks_skipped"]) == (3, 0)
 
 
 async def test_identity_lists_titles_only() -> None:

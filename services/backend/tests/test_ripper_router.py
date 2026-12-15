@@ -2280,6 +2280,29 @@ def test_rip_complete_counts_kept_tracks_and_reports_skipped(
     assert payload["tracks_skipped"] == 1
 
 
+def test_rip_complete_counts_the_whole_job_on_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bug bash item 8: a retry with only the failed title ticked reports the whole
+    job ("3/3"), not the pass ("1/1"); a title never ticked stays skipped."""
+    db = FakeSession()
+    db.rows["jobs"] = [_job(status=JobStatus.RIPPING)]
+    db.rows["drives"] = [_drive()]
+    tracks = [_track(f"t{i}", status=TrackStatus.DONE, index=i) for i in range(3)]
+    tracks[0].excluded = tracks[2].excluded = True  # ripped earlier, unticked for the retry
+    never = _track("t_never", status=TrackStatus.QUEUED, index=3)
+    never.excluded = True
+    db.rows["tracks"] = [*tracks, never]
+    hub = _Hub()
+    r = _rip_complete(db, hub, monkeypatch)
+    assert r.status_code == 200
+    (payload,) = [e["payload"] for e in hub.events if e["event_type"] == "rip.completed"]
+    assert {k: v for k, v in payload.items() if k.startswith("tracks_")} == {
+        "tracks_done": 3,
+        "tracks_failed": 0,
+        "tracks_total": 3,
+        "tracks_skipped": 1,
+    }
+
+
 def test_rip_complete_zero_tracks_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     db = FakeSession()
     db.rows["jobs"] = [_job(status=JobStatus.RIPPING)]

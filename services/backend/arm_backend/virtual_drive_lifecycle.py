@@ -28,6 +28,7 @@ from arm_backend import iso_prepare
 from arm_backend.session_drain import cancel_parked_applications
 from arm_backend.config import settings
 from arm_backend.ripper_manager import RipperManager, RipperManagerError
+from arm_backend.rip_counts import count_rip
 from arm_common import (
     Drive,
     DriveKind,
@@ -36,10 +37,8 @@ from arm_common import (
     Job,
     JobStatus,
     Track,
-    TrackStatus,
 )
 from arm_common.enums import PRE_RIP_JOB_STATUSES, TERMINAL_JOB_STATUSES
-from arm_common.tracks import titles
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -147,10 +146,7 @@ async def _fail_job(db: AsyncSession, hub: WSHub, job: Job) -> None:
     """Mark an unfinished job failed and emit the usual `rip.failed`, with the
     payload `rip_complete` sends plus the reason. Job has no reason column;
     the reason lives in the persisted event's payload."""
-    tracks = titles((await db.execute(select(Track).where(col(Track.job_id) == job.id))).scalars().all())
-    # Counted as rip_complete counts them: kept titles, plus the excluded ones
-    # as skipped.
-    kept = [t for t in tracks if not t.excluded]
+    tracks = (await db.execute(select(Track).where(col(Track.job_id) == job.id))).scalars().all()
     job.status = JobStatus.FAILED
     job.ripped_at = datetime.now(UTC)
     db.add(job)
@@ -163,10 +159,8 @@ async def _fail_job(db: AsyncSession, hub: WSHub, job: Job) -> None:
             "job_id": job.id,
             "drive_id": job.drive_id,
             "status": job.status.value,
-            "tracks_done": sum(1 for t in kept if t.status == TrackStatus.DONE),
-            "tracks_failed": sum(1 for t in kept if t.status == TrackStatus.FAILED),
-            "tracks_total": len(kept),
-            "tracks_skipped": len(tracks) - len(kept),
+            # Counted as rip_complete counts them (`rip_counts`).
+            **count_rip(tracks).as_event_payload(),
             "reason": STOPPED_UNEXPECTEDLY,
         },
         job_id=job.id,
