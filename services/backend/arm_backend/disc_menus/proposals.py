@@ -15,7 +15,9 @@ into a `menu_proposals` row:
    (trailer, promo, PV, CM, teaser: `trailer`; opening, ending, OP, ED, creditless, textless: `other`; special,
    OVA, OAD: `special`; preview: `extra`), then a label that names an episode is a `special` (B2a), and anything
    else is an `extra`. The cleaned label is the name.
-3. **One row per title.** Several buttons (pages, languages) for one title keep the best-read label.
+3. **One row per title.** Several buttons (pages, languages) for one title keep the best-read label. On a Blu-ray, a
+   page whose buttons start one title at two or more points is a scene selection: its buttons for that title are
+   chapter buttons, which name the title only when no other button plays it, and then only as `info`.
 
 Rows for bonus titles are `proposed`, left-out ones included; episodes, play-alls, chapters and titles the scan
 doesn't have are `info`. Re-running a preview replaces the `proposed` and `info` rows and leaves the owner's
@@ -209,6 +211,80 @@ def buttons_of(preview: dict[str, Any]) -> list[Button]:
     return out
 
 
+@dataclass(frozen=True)
+class Resolved:
+    """A button and the title it plays. `title_key` groups the buttons of one title (a track, a scan title with no
+    track, or a play the scan has no title for); `key` keeps a "Play All" button apart from its title's other
+    buttons."""
+
+    button: Button
+    track: Track | None
+    index: int | None
+    title_key: str
+
+    @property
+    def key(self) -> str:
+        return f"play_all:{self.title_key}" if PLAY_ALL.search(self.button.label) else self.title_key
+
+    @property
+    def ref(self) -> tuple[str, int]:
+        return self.button.page, self.button.button
+
+
+def _title_key(b: Button, track: Track | None, index: int | None) -> str:
+    if track is not None:
+        return track.id
+    if index is not None:
+        return f"title:{index}"
+    return f"plays:{plays_text(b.outcome)}"
+
+
+def resolve(
+    b: Button,
+    scan: list[dict[str, Any]],
+    playlists: dict[str, Any],
+    jumped: frozenset[str],
+    titles_by_ref: dict[str, Track],
+) -> Resolved:
+    """The title (and the job's track for it) a button plays."""
+    if b.outcome.get("kind") == "plays_title":
+        index = match_dvd(scan, b.outcome)
+    else:
+        index = match_bd(playlists, scan, b.outcome, b.label, jumped)
+    track = titles_by_ref.get(str(index)) if index is not None else None
+    return Resolved(b, track, index, _title_key(b, track, index))
+
+
+def scene_buttons(resolved: list[Resolved]) -> frozenset[tuple[str, int]]:
+    """The Blu-ray chapter buttons, as (page, button): those of a page whose buttons start one title at two or more
+    different points, as a scene selection's thumbnails do."""
+    starts: dict[tuple[str, str], set[int]] = {}
+    for r in resolved:
+        if r.button.outcome.get("kind") == "plays":
+            starts.setdefault((r.button.page, r.key), set()).add(int(r.button.outcome.get("start") or 0))
+    return frozenset(r.ref for r in resolved if len(starts.get((r.button.page, r.key), set())) > 1)
+
+
+def dvd_chapters(resolved: list[Resolved]) -> dict[str, set[int]]:
+    """The chapters DVD buttons start each title at, on any page, by title key."""
+    chapters: dict[str, set[int]] = {}
+    for r in resolved:
+        if r.button.outcome.get("kind") == "plays_title":
+            chapters.setdefault(r.title_key, set()).add(int(r.button.outcome.get("chapter") or 0))
+    return chapters
+
+
+def best_buttons(resolved: list[Resolved], scenes: frozenset[tuple[str, int]]) -> dict[str, Resolved]:
+    """The button that names each title: a button that isn't a scene selection's over one that is, then the
+    best-read label (the first on a tie)."""
+    best: dict[str, Resolved] = {}
+    for r in resolved:
+        prior = best.get(r.key)
+        if prior is None or (r.ref not in scenes, r.button.score) > (prior.ref not in scenes, prior.button.score):
+            best[r.key] = r
+    return best
+
+
 def _not_ripped(job: Job, index: int | None) -> str:
     """Why the job has no track for a title a button plays."""
     if index is None:
@@ -298,33 +374,16 @@ async def make_proposals(
         if old.status in undecided:
             await db.delete(old)
 
-    # Best-read button per title (or per "plays" for a title with no track).
-    best: dict[str, tuple[Button, Track | None, int | None]] = {}
-    chapters: dict[str, set[int]] = {}
-    for b in buttons_of(preview):
-        if b.outcome.get("kind") == "plays_title":
-            index = match_dvd(scan, b.outcome)
-        else:
-            index = match_bd(playlists, scan, b.outcome, b.label, jumped)
-        track = titles_by_ref.get(str(index)) if index is not None else None
-        if track is not None:
-            key = track.id
-        elif index is not None:
-            key = f"title:{index}"
-        else:
-            key = f"plays:{plays_text(b.outcome)}"
-        if b.outcome.get("kind") == "plays_title":
-            chapters.setdefault(key, set()).add(int(b.outcome.get("chapter") or 0))
-        if PLAY_ALL.search(b.label):
-            key = f"play_all:{key}"
-        prior = best.get(key)
-        if prior is None or b.score > prior[0].score:
-            best[key] = (b, track, index)
+    resolved = [resolve(b, scan, playlists, jumped, titles_by_ref) for b in buttons_of(preview)]
+    scenes = scene_buttons(resolved)
+    chapters = dvd_chapters(resolved)
+    best = best_buttons(resolved, scenes)
     rows: list[MenuProposal] = []
-    for key, (b, track, index) in best.items():
+    for key, r in best.items():
+        b, track, index = r.button, r.track, r.index
         if track is not None and track.id in decided_tracks and not key.startswith("play_all:"):
             continue
-        chapter_of = len(chapters.get(key, set())) > 1
+        chapter_of = len(chapters.get(key, set())) > 1 or r.ref in scenes
         if track is None and index is not None and not chapter_of and not key.startswith("play_all:"):
             track = _menu_title_track(job, index)
             db.add(track)

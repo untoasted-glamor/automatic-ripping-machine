@@ -335,3 +335,58 @@ async def test_no_scan_means_nothing_is_ripped() -> None:
     job.metadata_json = {"scan_result": "bad"}
     rows = await make_proposals(db, job, _preview(("1", _button("1", 1, "Panel", _plays("00022")))))  # type: ignore[arg-type]
     assert rows[0].note == "not ripped (the disc scan has no title for it)"
+
+
+# Cut down from Steins;Gate: The Movie (plan 2026-12-10 C2): "Play Movie" plays 00001 (the movie clip, then the
+# credits), and the scene selection's thumbnails play 00001 from its marks. The movie title is 00029 (clip 33 alone).
+_SG_PLAYLISTS = {
+    "00001": {"items": [{"clip": "00033", "in": 0, "out": 5400 * T}, {"clip": "00036", "in": 0, "out": 94 * T}],
+              "marks": []},
+    "00016": {"items": [{"clip": "00019", "in": 0, "out": 120 * T}], "marks": []},
+}  # fmt: skip
+_SG_TITLES = [
+    {"index": 0, "segment_map": "33", "source_playlist": "00029.mpls"},
+    {"index": 1, "segment_map": "19", "source_playlist": "00016.mpls"},
+]
+
+
+def _sg(*buttons: tuple[str, dict[str, Any]]) -> dict[str, Any]:
+    return {**_preview(*buttons), "playlists": _SG_PLAYLISTS}
+
+
+async def test_scene_selection_buttons_never_name_the_movie() -> None:
+    db, job = _db(_track(0))
+    job.metadata_json = {"scan_result": {"titles": _SG_TITLES}}
+    preview = _sg(
+        ("1", _button("1", 10, "Play Movie", _plays("00001"), 0.545)),
+        ("3", _button("3", 25, "一", _plays("00001"), 0.852)),
+        ("3", _button("3", 26, "中", _plays("00001", 430 * T), 0.174)),
+        ("3", _button("3", 28, "K", _plays("00001", 1317 * T), 0.162)),
+        # Scene buttons for a title nothing else plays, and with no track: info, and no track is made for it.
+        ("5", _button("5", 1, "Trailer A", _plays("00016"), 0.9)),
+        ("5", _button("5", 2, "Trailer B", _plays("00016", 60 * T), 0.9)),
+    )
+    rows = await make_proposals(db, job, preview)  # type: ignore[arg-type]
+    got = {r.scan_title: (r.page, r.button, r.label, r.status, r.note) for r in rows}
+    assert got == {
+        0: ("1", 10, "Play Movie", MenuProposalStatus.PROPOSED, None),
+        1: ("5", 1, "Trailer A", MenuProposalStatus.INFO, "not ripped"),
+    }
+    assert [t.index for t in db.rows["tracks"]] == [0]
+
+
+async def test_only_scene_buttons_play_a_title_and_a_repeat_start_is_no_scene() -> None:
+    db, job = _db(_track(0), _track(1))
+    job.metadata_json = {"scan_result": {"titles": _SG_TITLES}}
+    preview = _sg(
+        ("3", _button("3", 25, "Scene 1", _plays("00001"), 0.9)),
+        ("3", _button("3", 26, "Scene 2", _plays("00001", 430 * T), 0.95)),
+        # Two buttons (two languages) on one page starting a title at the same point aren't a scene selection.
+        ("4", _button("4", 1, "Trailer", _plays("00016"), 0.5)),
+        ("4", _button("4", 2, "Bande-annonce", _plays("00016"), 0.6)),
+    )
+    rows = {r.track_id: r for r in await make_proposals(db, job, preview)}  # type: ignore[arg-type]
+    assert (rows["trk_0"].label, rows["trk_0"].status, rows["trk_0"].note) == (
+        "Scene 2", MenuProposalStatus.INFO, "a chapter of this title"
+    )  # fmt: skip
+    assert (rows["trk_1"].label, rows["trk_1"].status) == ("Bande-annonce", MenuProposalStatus.PROPOSED)
