@@ -371,6 +371,23 @@ async def test_a_special_on_a_movie_is_refused(tmp_path: Path) -> None:
     assert proposal.status == MenuProposalStatus.PROPOSED
 
 
+async def test_a_movie_s_main_feature_is_never_made_a_bonus(tmp_path: Path) -> None:
+    # Steins;Gate (2026-12-15): a leftover row for the movie's title was accepted as "Trailers", and the movie moved
+    # to trailers/Trailers.mkv.
+    db = _setup(tmp_path)
+    db.rows["jobs"][0].media_type = MediaType.MOVIE
+    db.rows["tracks"][0].expected_duration_seconds = 5402
+    db.rows["tracks"].append(_track(id="trk_1", index=1, source_ref="1", expected_duration_seconds=197))
+    proposal = _proposal()
+    with pytest.raises(RenameRefused, match="the movie itself"):
+        await apply_proposal(db, proposal, tmp_path)  # type: ignore[arg-type]
+    assert proposal.status == MenuProposalStatus.PROPOSED
+    assert (tmp_path / OLD).exists()
+    # Any other title of the movie is still a bonus.
+    trailer = await apply_proposal(db, _proposal(id="mnp_2", track_id="trk_1"), tmp_path)  # type: ignore[arg-type]
+    assert trailer.status == MenuProposalStatus.ACCEPTED
+
+
 async def test_an_ocr_row_with_no_sidecars_follows_the_rename(tmp_path: Path) -> None:
     ocr = _ocr()
     ocr.sidecar_paths = None

@@ -191,29 +191,51 @@ def match_bd(
     return whole
 
 
-def _next_part(titles: list[dict[str, Any]], name: str | None, rest: list[int]) -> tuple[int, int] | None:
-    """The title whose clips start `rest`, and how many clips it takes: the longest run, then one named after the
-    playlist. None when no title does."""
+_MADE_FROM = re.compile(r"^(\d{5})\.mpls(?:\(\d+\))?$", re.I)
+
+
+def made_from(title: dict[str, Any]) -> str | None:
+    """The playlist MakeMKV made a scan title of, whole or one part of it split ("00016" for "00016.mpls(1)"), or
+    None for a title of a clip alone ("00036.m2ts")."""
+    m = _MADE_FROM.match(str(title.get("source_playlist") or ""))
+    return m.group(1) if m else None
+
+
+def _next_part(titles: list[dict[str, Any]], rest: list[int]) -> tuple[int, int] | None:
+    """The title whose clips start `rest` (the longest run), and how many clips it takes. None when no title does."""
     fits = [t for t in titles if title_clips(t) and rest[: len(title_clips(t))] == title_clips(t)]
     if not fits:
         return None
-    named = f"{name}.mpls"
-    best = max(fits, key=lambda t: (len(title_clips(t)), str(t.get("source_playlist") or "").startswith(named)))
+    best = max(fits, key=lambda t: len(title_clips(t)))
     return int(best["index"]), len(title_clips(best))
 
 
-def split_parts(titles: list[dict[str, Any]], name: str | None, clips: list[int]) -> list[tuple[int, int]]:
-    """The titles MakeMKV split a playlist into, in order, as (title index, first item): titles of consecutive runs of
-    its clips that together cover it. [] when they don't, or when one title is the whole playlist."""
+def _cover(titles: list[dict[str, Any]], clips: list[int]) -> list[tuple[int, int]]:
+    """Titles whose runs of `clips` cover them in order, as (title index, first item). [] when they don't."""
     parts: list[tuple[int, int]] = []
     pos = 0
     while pos < len(clips):
-        found = _next_part(titles, name, clips[pos:])
+        found = _next_part(titles, clips[pos:])
         if found is None:
             return []
         parts.append((found[0], pos))
         pos += found[1]
-    return parts if len(parts) > 1 else []
+    return parts
+
+
+def split_parts(titles: list[dict[str, Any]], name: str | None, clips: list[int]) -> list[tuple[int, int]]:
+    """The titles MakeMKV split a playlist into, in order, as (title index, first item): the titles made from one
+    playlist (`made_from`: this one first, else a twin MakeMKV named them after) that together cover its clips. [] when
+    no playlist's titles do, or when one title is the whole playlist. Titles of a clip alone are never parts: a movie
+    playlist that plays the movie, then the credits, is the movie's title, not parts of the clips' titles."""
+    if whole_title(titles, name, clips) is not None:
+        return []
+    sources = sorted({s for t in titles if (s := made_from(t)) is not None}, key=lambda s: (s != name, s))
+    for source in sources:
+        parts = _cover([t for t in titles if made_from(t) == source], clips)
+        if len(parts) > 1:
+            return parts
+    return []
 
 
 def parts_played(playlists: dict[str, Any], titles: list[dict[str, Any]], outcome: dict[str, Any]) -> list[int]:

@@ -28,12 +28,14 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from arm_backend.disc_menus.proposals import main_feature
 from arm_backend.path_sanitize import sanitize_path_component
 from arm_common import (
     Job,
@@ -208,19 +210,63 @@ def name_track(track: Track, proposal: MenuProposal) -> None:
     track.identity_provenance = provenance
 
 
-async def apply_proposal(db: AsyncSession, proposal: MenuProposal, media_root: Path) -> MenuProposal:
-    """Give the track the proposal's role and name and rename its finished encode (or leave the rename for the
-    encode's /complete). Flushes; the caller commits. Raises RenameRefused with the reason."""
+def bonus_name(proposal: MenuProposal) -> tuple[TrackRole, str]:
+    """The bonus role and name a proposal gives its track. RenameRefused when it names no track as a bonus: no track,
+    no bonus role or no name, or a special without its season 0 number."""
     if proposal.track_id is None:
         raise RenameRefused("the job has no track for this title")
-    if proposal.role not in BONUS_ROLES or not proposal.name:
+    if proposal.role is None or proposal.role not in BONUS_ROLES or not proposal.name:
         raise RenameRefused("only a bonus title with a name can be renamed")
     if proposal.role == TrackRole.SPECIAL and proposal.episode_number is None:
         raise RenameRefused("a special needs its season 0 number (TMDB's)")
+    return proposal.role, proposal.name
+
+
+def check_fits_job(job: Job, tracks: Sequence[Track], track: Track, role: TrackRole) -> None:
+    """Raise RenameRefused when a movie has no place for the title as this bonus: a movie has no specials, and its
+    main feature (`main_feature`) is the movie, never a bonus."""
+    if job.media_type != MediaType.MOVIE:
+        return
+    if role == TrackRole.SPECIAL:
+        raise RenameRefused("a movie has no specials (Season 00): make it an extra")
+    if main_feature(job, tracks) == track.id:
+        raise RenameRefused("this title is the movie itself (its main feature), not a bonus")
+
+
+def _record_moves(plan: _Plan, old_video: str) -> None:
+    """Point the encode's rows and its OCR tasks' at the files `plan` moved."""
+    encode, new_video = plan.encode, plan.new_video
+    encode.output_path = new_video
+    if encode.sidecar_paths:
+        encode.sidecar_paths = [_moved(p, old_video, new_video) for p in encode.sidecar_paths]
+    if encode.replaced_sidecar_paths:
+        encode.replaced_sidecar_paths = [_moved(p, old_video, new_video) for p in encode.replaced_sidecar_paths]
+    for task in plan.ocr:
+        task.output_path = new_video
+        if task.sidecar_paths:
+            task.sidecar_paths = [_moved(p, old_video, new_video) for p in task.sidecar_paths]
+
+
+async def _rename_encode(db: AsyncSession, media_root: Path, encode: TranscodeTask, new_video: str) -> None:
+    """Move a finished encode and its sidecars to `new_video`, then its rows. Every check and every file move comes
+    before any row changes: a refusal leaves the rows as they were."""
+    assert encode.output_path is not None
+    old_video = encode.output_path
+    plan = await _plan(db, media_root, encode, new_video)
+    _move_all(plan.moves)
+    _record_moves(plan, old_video)
+    _prune((media_root / old_video).parent, media_root)
+    logger.info("renamed encode task_id=%s %s -> %s (%d files)", encode.id, old_video, new_video, len(plan.moves))
+
+
+async def apply_proposal(db: AsyncSession, proposal: MenuProposal, media_root: Path) -> MenuProposal:
+    """Give the track the proposal's role and name and rename its finished encode (or leave the rename for the
+    encode's /complete). Flushes; the caller commits. Raises RenameRefused with the reason."""
+    role, name = bonus_name(proposal)
     track = (await db.execute(select(Track).where(col(Track.id) == proposal.track_id))).scalar_one()
     job = (await db.execute(select(Job).where(col(Job.id) == track.job_id))).scalar_one()
-    if proposal.role == TrackRole.SPECIAL and job.media_type == MediaType.MOVIE:
-        raise RenameRefused("a movie has no specials (Season 00): make it an extra")
+    tracks = (await db.execute(select(Track).where(col(Track.job_id) == job.id))).scalars().all()
+    check_fits_job(job, tracks, track, role)
     encodes = await _encodes(db, track.id)
     done = [t for t in encodes if t.status == TranscodeTaskStatus.DONE and t.output_path]
     if not encodes or any(t.status in _LIVE for t in encodes):
@@ -234,24 +280,10 @@ async def apply_proposal(db: AsyncSession, proposal: MenuProposal, media_root: P
         raise RenameRefused("the title has no finished encode to rename")
     encode = done[-1]
     assert encode.output_path is not None
-    old_video = encode.output_path
-    new_video = bonus_path(old_video, proposal.role, proposal.name, job.title or "", proposal.episode_number)
+    new_video = bonus_path(encode.output_path, role, name, job.title or "", proposal.episode_number)
     assert new_video is not None
-    if new_video != old_video:
-        # Every check and every file move before any row changes: a refusal leaves the rows as they were.
-        plan = await _plan(db, media_root, encode, new_video)
-        _move_all(plan.moves)
-        encode.output_path = new_video
-        if encode.sidecar_paths:
-            encode.sidecar_paths = [_moved(p, old_video, new_video) for p in encode.sidecar_paths]
-        if encode.replaced_sidecar_paths:
-            encode.replaced_sidecar_paths = [_moved(p, old_video, new_video) for p in encode.replaced_sidecar_paths]
-        for task in plan.ocr:
-            task.output_path = new_video
-            if task.sidecar_paths:
-                task.sidecar_paths = [_moved(p, old_video, new_video) for p in task.sidecar_paths]
-        _prune((media_root / old_video).parent, media_root)
-        logger.info("renamed encode task_id=%s %s -> %s (%d files)", encode.id, old_video, new_video, len(plan.moves))
+    if new_video != encode.output_path:
+        await _rename_encode(db, media_root, encode, new_video)
     name_track(track, proposal)
     proposal.status, proposal.last_error = MenuProposalStatus.APPLIED, None
     proposal.applied_path = new_video

@@ -346,9 +346,11 @@ async def test_no_scan_means_nothing_is_ripped() -> None:
 
 
 # Cut down from Steins;Gate: The Movie (plan 2026-12-10 C2): "Play Movie" plays 00001 (the movie clip, then the
-# credits), and the scene selection's thumbnails play 00001 from its marks. The movie title is 00029 (clip 33 alone).
+# credits and two short clips), and the scene selection's thumbnails play 00001 from its marks. The movie title is
+# 00029 (clip 33 alone); MakeMKV made a title of each of 00001's other clips alone.
 _SG_PLAYLISTS = {
-    "00001": {"items": [{"clip": "00033", "in": 0, "out": 5400 * T}, {"clip": "00036", "in": 0, "out": 94 * T}],
+    "00001": {"items": [{"clip": "00033", "in": 0, "out": 5400 * T}, {"clip": "00036", "in": 0, "out": 94 * T},
+                        {"clip": "00001", "in": 0, "out": 10 * T}, {"clip": "00034", "in": 0, "out": T}],
               "marks": []},
     "00015": {"items": [{"clip": "00033", "in": 0, "out": 5400 * T}], "marks": []},
     "00016": {"items": [{"clip": "00019", "in": 0, "out": 120 * T}], "marks": []},
@@ -356,6 +358,9 @@ _SG_PLAYLISTS = {
 _SG_TITLES = [
     {"index": 0, "segment_map": "33", "source_playlist": "00029.mpls"},
     {"index": 1, "segment_map": "19", "source_playlist": "00016.mpls"},
+    {"index": 10, "segment_map": "1", "source_playlist": "00001.m2ts"},
+    {"index": 19, "segment_map": "34", "source_playlist": "00034.m2ts"},
+    {"index": 20, "segment_map": "36", "source_playlist": "00036.m2ts"},
 ]
 
 
@@ -515,14 +520,25 @@ def test_split_parts() -> None:
     clips = list(range(19, 25))
     # The longest run, over a title of a clip alone.
     assert split_parts(_SPLIT, "00016", clips) == [(1, 0), (2, 2), (3, 5)]
-    # Of two runs as long, the one named after the playlist.
+    # One playlist's titles, never mixed with another's run.
     twin = {"index": 8, "segment_map": "21,22,23", "source_playlist": "00030.mpls"}
-    assert split_parts([twin, *_SPLIT], "00016", clips) == [(1, 0), (2, 2), (3, 5)]
-    assert split_parts([twin, *_SPLIT], "00099", clips) == [(1, 0), (8, 2), (3, 5)]
+    assert split_parts([twin, *_SPLIT], "00099", clips) == [(1, 0), (2, 2), (3, 5)]
+    # Of two playlists' titles that cover it, this playlist's, else the first.
+    twins = [
+        {**t, "index": int(t["index"]) + 10, "source_playlist": str(t["source_playlist"]).replace("00016", "00030")}
+        for t in _SPLIT[:3]
+    ]
+    assert split_parts([*twins, *_SPLIT], "00030", clips) == [(11, 0), (12, 2), (13, 5)]
+    assert split_parts([*twins, *_SPLIT], "00099", clips) == [(1, 0), (2, 2), (3, 5)]
     # A gap: not split into titles. One title of it whole: not split.
     assert split_parts(_SPLIT[:2], "00016", clips) == []
+    whole = {"index": 4, "segment_map": "19,20,21,22,23,24", "source_playlist": "00031.mpls"}
+    assert split_parts([whole, *_SPLIT], "00016", clips) == []
     assert split_parts(_SPLIT, "00016", [19, 20]) == []
     assert split_parts(_SPLIT, "00016", []) == []
+    # Titles of a clip alone are no parts: Steins;Gate's "Play Movie" playlist is the movie's title, then clips
+    # MakeMKV made titles of alone.
+    assert split_parts(_SG_TITLES, "00001", [33, 36, 1, 34]) == []
 
 
 def test_parts_played() -> None:
